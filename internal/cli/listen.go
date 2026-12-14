@@ -13,15 +13,20 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/leogzz0/hook-quake/internal/config"
+	"github.com/leogzz0/hook-quake/internal/console"
 	"github.com/leogzz0/hook-quake/internal/deliver"
+	"github.com/leogzz0/hook-quake/internal/fault"
+	"github.com/leogzz0/hook-quake/internal/pipeline"
 	"github.com/leogzz0/hook-quake/internal/proxy"
 	"github.com/leogzz0/hook-quake/internal/record"
+	"github.com/leogzz0/hook-quake/internal/schedule"
 )
 
 type listenFlags struct {
@@ -30,9 +35,11 @@ type listenFlags struct {
 	timeout       time.Duration
 	dup           string
 	dupCount      string
+	dupSpacing    string
 	reorderWindow string
 	delay         string
 	retry         string
+	retryBackoff  string
 	stale         string
 	seed          string
 	recordDir     string
@@ -45,9 +52,11 @@ type ListenOptions struct {
 	Timeout       time.Duration
 	Dup           float64
 	DupCount      config.IntRange
+	DupSpacing    config.DurationRange
 	ReorderWindow time.Duration
 	Delay         config.DurationRange
 	Retry         bool
+	Backoff       []time.Duration
 	Stale         bool
 	Seed          int64
 	RecordDir     string
@@ -78,9 +87,11 @@ func newListenCmd() *cobra.Command {
 	fl.DurationVar(&f.timeout, "timeout", 10*time.Second, "how long to wait for your app to answer")
 	fl.StringVar(&f.dup, "dup", "0", "probability (0 to 1) that an event is duplicated")
 	fl.StringVar(&f.dupCount, "dup-count", "1-2", "extra copies per duplicated event")
+	fl.StringVar(&f.dupSpacing, "dup-spacing", "0-2s", "gap before each extra copy of a duplicated event")
 	fl.StringVar(&f.reorderWindow, "reorder-window", "0s", "events inside this window can be shuffled")
 	fl.StringVar(&f.delay, "delay", "0s", "fixed (2s) or random (0-5s) delay before each delivery")
 	fl.StringVar(&f.retry, "retry", "on", "retry like a provider on non-2xx or timeout (on|off)")
+	fl.StringVar(&f.retryBackoff, "retry-backoff", "5s,30s,2m", "wait before each retry; the list length is the retry limit")
 	fl.StringVar(&f.stale, "stale", "off", "allow delays past the signature tolerance window (on|off)")
 	fl.StringVar(&f.seed, "seed", "", "makes a run reproducible (default random, printed at start)")
 	fl.StringVar(&f.recordDir, "record", ".hook-quake/runs", "where runs are stored")
@@ -113,6 +124,12 @@ func (f listenFlags) validate() (ListenOptions, error) {
 	}
 	if o.DupCount.Max < 1 {
 		return o, fmt.Errorf("--dup-count: want at least 1 extra copy")
+	}
+	if o.DupSpacing, err = config.ParseDurationRange(f.dupSpacing); err != nil {
+		return o, fmt.Errorf("--dup-spacing: %w", err)
+	}
+	if o.Backoff, err = config.ParseDurationList(f.retryBackoff); err != nil {
+		return o, fmt.Errorf("--retry-backoff: %w", err)
 	}
 	win, err := config.ParseDurationRange(f.reorderWindow)
 	if err != nil || win.Min != win.Max {
@@ -171,14 +188,38 @@ func randomSeed() (int64, error) {
 	return int64(binary.BigEndian.Uint64(b[:]) % 1_000_000), nil
 }
 
-// faultsRequested reports whether any fault flag differs from "no chaos".
-func (o ListenOptions) faultsRequested() bool {
-	return o.Dup > 0 || o.ReorderWindow > 0 || !o.Delay.IsZero() || o.Stale
+// faultSummary describes the active faults in one line.
+func (o ListenOptions) faultSummary() string {
+	var parts []string
+	if o.Dup > 0 {
+		parts = append(parts, fmt.Sprintf("duplicate %g (+%s copies, %s apart)", o.Dup, o.DupCount, o.DupSpacing))
+	}
+	if o.ReorderWindow > 0 {
+		parts = append(parts, "reorder "+o.ReorderWindow.String())
+	}
+	if !o.Delay.IsZero() {
+		parts = append(parts, "delay "+o.Delay.String())
+	}
+	if o.Retry && len(o.Backoff) > 0 {
+		parts = append(parts, "retry "+joinDurations(o.Backoff))
+	}
+	if len(parts) == 0 {
+		return "none (pass-through)"
+	}
+	return strings.Join(parts, " · ")
+}
+
+func joinDurations(ds []time.Duration) string {
+	s := make([]string, len(ds))
+	for i, d := range ds {
+		s[i] = d.String()
+	}
+	return strings.Join(s, ",")
 }
 
 // Listen runs the proxy until ctx is cancelled.
 func Listen(ctx context.Context, o ListenOptions, stdout, stderr io.Writer) error {
-	log := &proxy.Printer{Out: stdout, Err: stderr}
+	log := &console.Printer{Out: stdout, Err: stderr}
 
 	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", o.Port))
 	if err != nil {
@@ -192,9 +233,9 @@ func Listen(ctx context.Context, o ListenOptions, stdout, stderr io.Writer) erro
 		StartedAt: time.Now(),
 		Settings: map[string]any{
 			"port": o.Port, "timeout": o.Timeout.String(),
-			"dup": o.Dup, "dup_count": o.DupCount.String(),
+			"dup": o.Dup, "dup_count": o.DupCount.String(), "dup_spacing": o.DupSpacing.String(),
 			"reorder_window": o.ReorderWindow.String(), "delay": o.Delay.String(),
-			"retry": o.Retry, "stale": o.Stale,
+			"retry": o.Retry, "retry_backoff": joinDurations(o.Backoff), "stale": o.Stale,
 		},
 	})
 	if err != nil {
@@ -202,14 +243,25 @@ func Listen(ctx context.Context, o ListenOptions, stdout, stderr io.Writer) erro
 		return err
 	}
 
-	p := proxy.New(run, deliver.New(o.Forward, o.Timeout), log)
+	pl := pipeline.New(pipeline.Config{
+		Seed: o.Seed,
+		Faults: fault.Config{
+			Dup: o.Dup, DupCount: o.DupCount, DupSpacing: o.DupSpacing, Delay: o.Delay,
+		},
+		ReorderWindow: o.ReorderWindow,
+		Retry:         o.Retry,
+		RetryOn:       pipeline.RetryOnNon2xx,
+		Backoff:       o.Backoff,
+	}, schedule.RealClock{}, deliver.New(o.Forward, o.Timeout), run, log)
+	p := proxy.New(run, pl, log)
 	srv := &http.Server{Handler: p, ReadHeaderTimeout: 10 * time.Second}
 
 	log.Infof("hook-quake listen  run=%s  seed=%d", run.ID(), o.Seed)
 	log.Infof("  receiving on  http://localhost:%d", o.Port)
 	log.Infof("  forwarding to %s", o.Forward)
-	if o.faultsRequested() {
-		log.Infof("  note: this build only passes events through; duplicate, reorder, delay and stale faults are not applied yet")
+	log.Infof("  faults        %s", o.faultSummary())
+	if o.Stale {
+		log.Infof("  note: --stale is not applied yet in this build")
 	}
 	log.Infof("")
 
@@ -220,19 +272,22 @@ func Listen(ctx context.Context, o ListenOptions, stdout, stderr io.Writer) erro
 	case <-ctx.Done():
 	case err := <-errc:
 		if !errors.Is(err, http.ErrServerClosed) {
+			pl.Stop(0)
 			run.Close(time.Now())
 			return fmt.Errorf("server: %w", err)
 		}
 	}
 
-	log.Infof("\nstopping: waiting for deliveries in progress…")
+	log.Infof("\nstopping…")
 	shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(shutCtx)
-	p.Drain(o.Timeout + 5*time.Second)
+	if n := pl.Stop(o.Timeout + time.Second); n > 0 {
+		log.Infof("cancelled %d scheduled deliveries (recorded as \"cancelled\")", n)
+	}
 	if err := run.Close(time.Now()); err != nil {
 		return fmt.Errorf("close run: %w", err)
 	}
-	log.Infof("run %s saved to %s", run.ID(), run.Dir)
+	log.Infof("run %s saved to %s  (%d events received)", run.ID(), run.Dir, p.Received())
 	return nil
 }

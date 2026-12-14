@@ -9,7 +9,7 @@ import (
 func validFlags() listenFlags {
 	return listenFlags{
 		port: 4400, forward: "http://localhost:8000/webhooks", timeout: 10 * time.Second,
-		dup: "0", dupCount: "1-2", reorderWindow: "0s", delay: "0s",
+		dup: "0", dupCount: "1-2", dupSpacing: "0-2s", reorderWindow: "0s", delay: "0s", retryBackoff: "none",
 		retry: "on", stale: "off", recordDir: ".hook-quake/runs",
 	}
 }
@@ -24,8 +24,8 @@ func TestValidateReadmeExample(t *testing.T) {
 	if o.Seed != 42 || o.Dup != 0.3 || o.ReorderWindow != 5*time.Second || o.Delay.Max != 3*time.Second || !o.Retry || o.Stale {
 		t.Errorf("options = %+v", o)
 	}
-	if !o.faultsRequested() {
-		t.Error("faultsRequested = false")
+	if o.faultSummary() == "none (pass-through)" {
+		t.Error("no faults in summary")
 	}
 }
 
@@ -37,7 +37,7 @@ func TestValidateRandomSeed(t *testing.T) {
 	if o.Seed < 0 || o.Seed >= 1_000_000 {
 		t.Errorf("seed = %d", o.Seed)
 	}
-	if o.faultsRequested() {
+	if o.faultSummary() != "none (pass-through)" {
 		t.Error("defaults should request no faults")
 	}
 }

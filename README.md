@@ -34,7 +34,7 @@ Provider ──webhook──► ┌──────────── hook-qua
 ```
 
 - Request bodies and headers pass through **untouched**, so your signature checks keep working.
-- Every run is **seeded**: the same seed and the same events produce the same chaos.
+- Every run is **seeded**: the same seed and the same events produce the same chaos. Each event's duplicates and delays depend only on the seed and the event's ID, not on arrival order. Which events share a reorder window depends on when they arrive, so use `replay` for an exact repeat.
 - Every delivery is recorded, so you can **replay** a run after fixing your code.
 
 ## Quick start
@@ -90,9 +90,11 @@ Main flags for `listen`:
 | `--timeout` | `10s` | How long to wait for your app to answer before counting a timeout |
 | `--dup` | `0` | Probability (0 to 1) that an event is duplicated |
 | `--dup-count` | `1-2` | Extra copies per duplicated event |
+| `--dup-spacing` | `0-2s` | Gap before each extra copy of a duplicated event |
 | `--reorder-window` | `0s` | Events inside this window can be shuffled |
 | `--delay` | `0s` | Fixed (`2s`) or random (`0-5s`) delay before each delivery |
 | `--retry` | `on` | Retry like a provider on non-2xx or timeout |
+| `--retry-backoff` | `5s,30s,2m` | Wait before each retry; the number of entries is the retry limit |
 | `--stale` | `off` | Allow delays past the signature tolerance window |
 | `--seed` | random | Makes a run reproducible; printed at the start of every run |
 | `--record` | `.hook-quake/runs` | Where runs are stored |
@@ -203,14 +205,6 @@ Prebuilt binaries for macOS, Linux and Windows are on the [Releases](../../relea
 - **v1: inbound chaos.** Duplicates, reordering, delays, provider retries, scenario files, reports, replay, example app.
 - **v2: outbound chaos.** Faults on your app's calls to third-party APIs: timeouts after the call succeeded (did the charge happen?), 429s with `Retry-After`, intermittent 5xx. Presets like `flaky-network` and `black-friday`. A live terminal view.
 - **v3: verification in CI.** Checks defined in the scenario (for example, "order 123 was paid exactly once"), pass/fail exit codes, a GitHub Action and a pytest plugin.
-
-## Related projects
-
-Other people have built tools in this space, and they're worth a look: [hookfuzz](https://github.com/shaurmittal/hookfuzz), [hookstorm](https://github.com/vyktoremario/hookstorm), [HookChaos](https://github.com/umutkeskin1001-cell/HookChaos), [webhook-lab](https://github.com/xity4uu-a11y/webhook-lab) and [delivery-probe](https://github.com/sesenface-tech/delivery-probe). For network-level faults (latency, dropped connections), see [Toxiproxy](https://github.com/Shopify/toxiproxy).
-
-## Contributing
-
-Issues and pull requests are welcome. If a webhook bug bit you in production, open an issue describing it; it might become the next fault type or preset.
 
 ## License
 

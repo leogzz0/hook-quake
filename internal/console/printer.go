@@ -1,4 +1,5 @@
-package proxy
+// Package console prints hook-quake's terminal output.
+package console
 
 import (
 	"fmt"
@@ -6,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/leogzz0/hook-quake/internal/record"
 )
@@ -19,8 +21,15 @@ type Printer struct {
 
 // Delivery prints a line such as:
 //
-//	→ evt_8f2a  payment_intent.succeeded  copy 2/3  · 500 · 120ms
+//	→ evt_8f2a  payment_intent.succeeded  copy 2/3, delayed 1.2s  · 500 · 120ms
 func (p *Printer) Delivery(d record.Delivery) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	fmt.Fprintln(p.Out, FormatDelivery(d))
+}
+
+// FormatDelivery returns the console line for a delivery.
+func FormatDelivery(d record.Delivery) string {
 	var tags []string
 	if d.Copies > 1 {
 		tags = append(tags, fmt.Sprintf("copy %d/%d", d.Copy, d.Copies))
@@ -29,7 +38,11 @@ func (p *Printer) Delivery(d record.Delivery) {
 		tags = append(tags, fmt.Sprintf("retry %d", d.Attempt-1))
 	}
 	for _, f := range d.Faults {
-		if f != "duplicate" { // already shown as "copy n/m"
+		switch f {
+		case "duplicate": // already shown as "copy n/m"
+		case "delayed":
+			tags = append(tags, "delayed "+FormatDuration(time.Duration(d.DelayMS)*time.Millisecond))
+		default:
 			tags = append(tags, f)
 		}
 	}
@@ -45,9 +58,19 @@ func (p *Printer) Delivery(d record.Delivery) {
 	if d.Error != "" && d.Outcome == "error" {
 		line += "  (" + d.Error + ")"
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	fmt.Fprintln(p.Out, line)
+	return line
+}
+
+// FormatDuration prints 1.2s, 350ms or 2m5s.
+func FormatDuration(d time.Duration) string {
+	switch {
+	case d < time.Second:
+		return strconv.FormatInt(d.Milliseconds(), 10) + "ms"
+	case d < time.Minute:
+		return strconv.FormatFloat(d.Seconds(), 'f', 1, 64) + "s"
+	default:
+		return d.Round(time.Second).String()
+	}
 }
 
 // Infof prints an informational line.

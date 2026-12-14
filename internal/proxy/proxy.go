@@ -3,16 +3,14 @@
 package proxy
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/leogzz0/hook-quake/internal/deliver"
+	"github.com/leogzz0/hook-quake/internal/console"
 	"github.com/leogzz0/hook-quake/internal/event"
 	"github.com/leogzz0/hook-quake/internal/record"
 )
@@ -20,29 +18,32 @@ import (
 // MaxBodyBytes caps the size of an accepted webhook body.
 const MaxBodyBytes = 25 << 20
 
+// Sink takes recorded events for delivery.
+type Sink interface {
+	Submit(e *event.Event)
+}
+
 // Proxy is the HTTP handler that providers send webhooks to.
 //
 // It answers the provider with 200 as soon as the event is recorded:
 // hook-quake owns delivery and retries from then on, so the provider's own
 // retries do not stack up with the simulated ones.
 type Proxy struct {
-	Run       *record.Run
-	Deliverer *deliver.Deliverer
-	Log       *Printer
-	Now       func() time.Time
+	Run  *record.Run
+	Sink Sink
+	Log  *console.Printer
+	Now  func() time.Time
 
-	start time.Time
-	seq   atomic.Int64
-	wg    sync.WaitGroup
-	ctx   context.Context
-	stop  context.CancelFunc
+	seq atomic.Int64
 }
 
-// New returns a Proxy that records into run and delivers with d.
-func New(run *record.Run, d *deliver.Deliverer, log *Printer) *Proxy {
-	ctx, stop := context.WithCancel(context.Background())
-	return &Proxy{Run: run, Deliverer: d, Log: log, Now: time.Now, start: time.Now(), ctx: ctx, stop: stop}
+// New returns a Proxy that records into run and hands events to sink.
+func New(run *record.Run, sink Sink, log *console.Printer) *Proxy {
+	return &Proxy{Run: run, Sink: sink, Log: log, Now: time.Now}
 }
+
+// Received returns how many events have been accepted.
+func (p *Proxy) Received() int { return int(p.seq.Load()) }
 
 // ServeHTTP accepts one webhook.
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -75,42 +76,5 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	fmt.Fprintln(w, `{"received":true,"by":"hook-quake"}`)
 
-	p.wg.Add(1)
-	go func() {
-		defer p.wg.Done()
-		p.deliver(e)
-	}()
-}
-
-// deliver sends one copy of e once. Faults and retries arrive in later milestones.
-func (p *Proxy) deliver(e *event.Event) {
-	offset := p.Now().Sub(p.start)
-	sentAt := p.Now()
-	res := p.Deliverer.Deliver(p.ctx, e)
-	d := record.Delivery{
-		Seq: e.Seq, EventID: e.ID, Type: e.Type,
-		Copy: 1, Copies: 1, Attempt: 1,
-		OffsetMS: offset.Milliseconds(), SentAt: sentAt,
-		Status: res.Status, Outcome: string(res.Outcome), LatencyMS: res.Latency.Milliseconds(),
-	}
-	if res.Err != nil {
-		d.Error = res.Err.Error()
-	}
-	if err := p.Run.AppendDelivery(d); err != nil {
-		p.Log.Errorf("record delivery %s: %v", e.ID, err)
-	}
-	p.Log.Delivery(d)
-}
-
-// Drain waits for in-flight deliveries, up to timeout, then cancels the rest.
-func (p *Proxy) Drain(timeout time.Duration) {
-	done := make(chan struct{})
-	go func() { p.wg.Wait(); close(done) }()
-	select {
-	case <-done:
-	case <-time.After(timeout):
-		p.stop()
-		<-done
-	}
-	p.stop()
+	p.Sink.Submit(e)
 }

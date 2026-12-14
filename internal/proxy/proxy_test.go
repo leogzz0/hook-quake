@@ -17,8 +17,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/leogzz0/hook-quake/internal/console"
 	"github.com/leogzz0/hook-quake/internal/deliver"
+	"github.com/leogzz0/hook-quake/internal/pipeline"
 	"github.com/leogzz0/hook-quake/internal/record"
+	"github.com/leogzz0/hook-quake/internal/schedule"
 )
 
 const stripeSecret = "whsec_test_secret"
@@ -70,7 +73,7 @@ func TestPassThroughKeepsSignedRequestIntact(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out, errOut bytes.Buffer
-	p := New(run, deliver.New(app.URL+"/webhooks", 5*time.Second), &Printer{Out: &out, Err: &errOut})
+	p, pl := newTestProxy(run, deliver.New(app.URL+"/webhooks", 5*time.Second), &console.Printer{Out: &out, Err: &errOut})
 	hq := httptest.NewServer(p)
 	defer hq.Close()
 
@@ -103,7 +106,7 @@ func TestPassThroughKeepsSignedRequestIntact(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("app never received the webhook")
 	}
-	p.Drain(5 * time.Second)
+	pl.Stop(5 * time.Second)
 	if err := run.Close(time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +184,7 @@ func TestGetIsNotRecorded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := New(run, deliver.New("http://127.0.0.1:1", time.Second), &Printer{Out: io.Discard, Err: io.Discard})
+	p, pl := newTestProxy(run, deliver.New("http://127.0.0.1:1", time.Second), &console.Printer{Out: io.Discard, Err: io.Discard})
 	hq := httptest.NewServer(p)
 	defer hq.Close()
 
@@ -193,7 +196,7 @@ func TestGetIsNotRecorded(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("GET got %d, want 200", resp.StatusCode)
 	}
-	p.Drain(time.Second)
+	pl.Stop(time.Second)
 	run.Close(time.Now())
 	entries, _ := os.ReadDir(filepath.Join(run.Dir, "events"))
 	if len(entries) != 0 {
@@ -212,7 +215,7 @@ func TestProviderGets200EvenWhenAppFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	p := New(run, deliver.New(app.URL, time.Second), &Printer{Out: &out, Err: io.Discard})
+	p, pl := newTestProxy(run, deliver.New(app.URL, time.Second), &console.Printer{Out: &out, Err: io.Discard})
 	hq := httptest.NewServer(p)
 	defer hq.Close()
 
@@ -224,9 +227,15 @@ func TestProviderGets200EvenWhenAppFails(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("provider got %d, want 200", resp.StatusCode)
 	}
-	p.Drain(5 * time.Second)
+	pl.Stop(5 * time.Second)
 	run.Close(time.Now())
 	if !strings.Contains(out.String(), "· 500 ·") {
 		t.Errorf("console line = %q, want status 500", out.String())
 	}
+}
+
+// newTestProxy wires a Proxy to a pipeline with no faults and no retries.
+func newTestProxy(run *record.Run, d *deliver.Deliverer, log *console.Printer) (*Proxy, *pipeline.Pipeline) {
+	pl := pipeline.New(pipeline.Config{Seed: 1}, schedule.RealClock{}, d, run, log)
+	return New(run, pl, log), pl
 }

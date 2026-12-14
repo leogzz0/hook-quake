@@ -9,6 +9,7 @@
 package record
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -63,7 +64,11 @@ type Delivery struct {
 	LatencyMS int64     `json:"latency_ms"`
 	Error     string    `json:"error,omitempty"`
 	Faults    []string  `json:"faults,omitempty"` // e.g. "duplicate", "reordered", "delayed"
+	DelayMS   int64     `json:"delay_ms,omitempty"`
 }
+
+// OutcomeCancelled marks a delivery that was still scheduled when the run stopped.
+const OutcomeCancelled = "cancelled"
 
 // Run is an open run being recorded. Its methods are safe for concurrent use.
 type Run struct {
@@ -181,6 +186,26 @@ func (r *Run) writeMeta() error {
 
 func (r *Run) writeMetaLocked() error {
 	return writeJSON(filepath.Join(r.Dir, "meta.json"), r.meta)
+}
+
+// ReadDeliveries reads deliveries.jsonl from a run directory.
+func ReadDeliveries(dir string) ([]Delivery, error) {
+	data, err := os.ReadFile(filepath.Join(dir, "deliveries.jsonl"))
+	if err != nil {
+		return nil, err
+	}
+	var out []Delivery
+	for i, line := range bytes.Split(data, []byte("\n")) {
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var d Delivery
+		if err := json.Unmarshal(line, &d); err != nil {
+			return nil, fmt.Errorf("deliveries.jsonl line %d: %w", i+1, err)
+		}
+		out = append(out, d)
+	}
+	return out, nil
 }
 
 // writeJSON writes v atomically (temp file + rename).

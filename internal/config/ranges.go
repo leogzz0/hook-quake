@@ -20,6 +20,9 @@ func (r DurationRange) String() string {
 	if r.Min == r.Max {
 		return r.Min.String()
 	}
+	if r.Min == 0 {
+		return "0-" + r.Max.String()
+	}
 	return r.Min.String() + "-" + r.Max.String()
 }
 
@@ -114,6 +117,24 @@ func ParseIntRange(s string) (IntRange, error) {
 		return IntRange{}, fmt.Errorf("invalid count %q: lower bound is above upper bound", s)
 	}
 	return IntRange{min, max}, nil
+}
+
+// ParseDurationList parses a comma-separated list like "5s,30s,2m".
+// "none" or an empty string gives an empty list.
+func ParseDurationList(s string) ([]time.Duration, error) {
+	s = strings.TrimSpace(s)
+	if s == "" || s == "none" {
+		return nil, nil
+	}
+	var out []time.Duration
+	for _, part := range strings.Split(s, ",") {
+		d, err := parseDur(part, "")
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, nil
 }
 
 // ParseProbability parses a number between 0 and 1.
