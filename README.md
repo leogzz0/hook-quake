@@ -1,1 +1,217 @@
 # hook-quake
+
+**Break your webhook integration before production does.**
+
+hook-quake is a local proxy and CLI that sits between a webhook provider and your app. It re-delivers events the way real providers behave on a bad day: duplicated, out of order, late, and retried. It only speaks HTTP, so it works with any language or framework.
+
+> **Status:** early development. The first release (v0.1.0) is in progress, and the commands below describe the planned interface.
+
+---
+
+## Why
+
+Webhook providers promise **at-least-once, unordered** delivery. Most webhook handlers are written and tested as if delivery were **exactly-once and in order**.
+
+In development, every webhook arrives once, in order, and on time. In production:
+
+- **Duplicates.** If your endpoint was slow to answer, the provider sends the same event again. Without idempotency, a user gets credited twice.
+- **Out of order.** A late `payment.pending` lands after `payment.succeeded` and rolls an order back to pending.
+- **Delays and retries.** Events arrive minutes late, or in bursts after an outage.
+
+These bugs rarely show up in tests because nobody triggers them on purpose. hook-quake triggers them on purpose, on your laptop or in CI.
+
+## How it works
+
+```
+Provider ──webhook──► ┌──────────── hook-quake ────────────┐ ──deliver──► Your app
+(Stripe, Mercado      │ receive & record                   │ ◄──status──  POST /webhooks
+ Pago, or             │   → fault engine (seeded):         │
+ hook-quake send)     │     duplicate · reorder · delay    │
+                      │   → deliver, retry on 5xx/timeout  │
+                      └─────────────────┬──────────────────┘
+                                        ▼
+                             .hook-quake/runs  →  report · replay
+```
+
+- Request bodies and headers pass through **untouched**, so your signature checks keep working.
+- Every run is **seeded**: the same seed and the same events produce the same chaos.
+- Every delivery is recorded, so you can **replay** a run after fixing your code.
+
+## Quick start
+
+```bash
+# 1. Start hook-quake in front of your app
+hook-quake listen \
+  --port 4400 \
+  --forward http://localhost:8000/webhooks \
+  --dup 0.3 --reorder-window 5s --delay 0-3s \
+  --seed 42
+
+# 2. Point your provider at hook-quake instead of your app, e.g. with the Stripe CLI
+stripe listen --forward-to localhost:4400
+
+# 3. Trigger some events and watch what your app does with them
+stripe trigger payment_intent.succeeded
+```
+
+Each delivery prints one line:
+
+```
+→ evt_8f2a  payment_intent.succeeded  copy 2/3  · 500 · 120ms
+→ evt_91c0  invoice.paid  reordered  · 200 · 35ms
+```
+
+## Faults
+
+| Fault | What hook-quake does | Bug it exposes |
+| --- | --- | --- |
+| Duplicate | Delivers the same request one or more extra times, byte for byte | Missing idempotency: double credits, double emails, double fulfilment |
+| Reorder | Holds events inside a time window and delivers them shuffled | State machines that trust arrival order |
+| Delay | Waits a fixed or random time before delivering | Races between the webhook and the user's own request |
+| Provider retry | Re-delivers on a backoff schedule when your app answers non-2xx or times out | Handlers that partly succeed, fail, then repeat the successful part |
+| Stale timestamp (opt-in, `--stale`) | Delays events past the provider's signature tolerance window | Missing or wrong timestamp checks |
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `hook-quake listen` | Start the proxy, configured with flags |
+| `hook-quake run <scenario.yaml>` | Start the proxy, configured from a scenario file |
+| `hook-quake send <event.json>` | Inject an event by hand, for offline demos or providers without a sandbox |
+| `hook-quake replay <run-id>` | Re-deliver a recorded run with the same seed and timing |
+| `hook-quake report <run-id>` | Print the report of a past run |
+
+Main flags for `listen`:
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--port` | `4400` | Port hook-quake listens on |
+| `--forward` | required | Your app's webhook URL |
+| `--timeout` | `10s` | How long to wait for your app to answer before counting a timeout |
+| `--dup` | `0` | Probability (0 to 1) that an event is duplicated |
+| `--dup-count` | `1-2` | Extra copies per duplicated event |
+| `--reorder-window` | `0s` | Events inside this window can be shuffled |
+| `--delay` | `0s` | Fixed (`2s`) or random (`0-5s`) delay before each delivery |
+| `--retry` | `on` | Retry like a provider on non-2xx or timeout |
+| `--stale` | `off` | Allow delays past the signature tolerance window |
+| `--seed` | random | Makes a run reproducible; printed at the start of every run |
+| `--record` | `.hook-quake/runs` | Where runs are stored |
+
+## Scenario files
+
+Commit a scenario to your repo so your whole team (and CI) runs the same chaos:
+
+```yaml
+version: 1
+name: payments-bad-day
+seed: 42
+
+listen:
+  port: 4400
+
+forward:
+  url: http://localhost:8000/webhooks
+  timeout: 10s
+
+faults:
+  duplicate:
+    probability: 0.3
+    extra_copies: 1-2
+    spacing: 0-2s
+  reorder:
+    window: 5s
+  delay:
+    range: 0-3s
+  retry:
+    on_status: ["5xx", "timeout"]
+    backoff: [5s, 30s, 2m]
+
+# Stronger faults for specific event types
+rules:
+  - match:
+      json_path: $.type
+      equals: payment_intent.succeeded
+    faults:
+      duplicate:
+        probability: 1.0
+```
+
+```bash
+hook-quake run payments-bad-day.yaml
+```
+
+## Reports
+
+Every run ends with a summary, and writes `.hook-quake/runs/<run-id>/report.json` with one entry per delivery.
+
+```
+hook-quake run payments-bad-day  seed=42  duration=00:02:14
+
+Received from provider     18 events
+Delivered to app           31 deliveries
+  duplicated               7 events  (+11 copies)
+  reordered                5 events
+  delayed (avg)            1.4s
+  provider retries         2
+
+App responses
+  2xx                      27
+  5xx                      3   evt_8f2a (payment_intent.succeeded) x2, evt_91c0 x1
+  timeout                  1   evt_77de (invoice.paid)
+
+Replay     hook-quake replay 7c1e
+```
+
+Fixed the bug? Replay the exact same run and compare:
+
+```bash
+hook-quake replay 7c1e
+```
+
+> **Signed events and replay.** Replay sends the recorded bytes unchanged, including the provider's signature header. Providers such as Stripe sign a timestamp and reject events older than a tolerance window (5 minutes for Stripe), so replaying an old run fails signature checks. When replaying, use your provider's test mode or relax the timestamp check in your local config.
+
+## Try it on a broken app
+
+`examples/naive-payments` is a small FastAPI + Postgres service with the classic webhook bugs: no idempotency, and order status set from whatever event arrived last.
+
+```bash
+cd examples/naive-payments
+docker compose up
+```
+
+This starts the app, a fake provider and hook-quake. Watch the balance get credited twice, then check out the `fixed` branch and run it again.
+
+## Install
+
+> Available from v0.1.0.
+
+```bash
+# Homebrew
+brew install leogzz0/tap/hook-quake
+
+# Go
+go install github.com/leogzz0/hook-quake@latest
+
+# Docker
+docker run --rm -p 4400:4400 ghcr.io/leogzz0/hook-quake listen --forward http://host.docker.internal:8000/webhooks
+```
+
+Prebuilt binaries for macOS, Linux and Windows are on the [Releases](../../releases) page.
+
+## Roadmap
+
+- **v1: inbound chaos.** Duplicates, reordering, delays, provider retries, scenario files, reports, replay, example app.
+- **v2: outbound chaos.** Faults on your app's calls to third-party APIs: timeouts after the call succeeded (did the charge happen?), 429s with `Retry-After`, intermittent 5xx. Presets like `flaky-network` and `black-friday`. A live terminal view.
+- **v3: verification in CI.** Checks defined in the scenario (for example, "order 123 was paid exactly once"), pass/fail exit codes, a GitHub Action and a pytest plugin.
+
+## Related projects
+
+Other people have built tools in this space, and they're worth a look: [hookfuzz](https://github.com/shaurmittal/hookfuzz), [hookstorm](https://github.com/vyktoremario/hookstorm), [HookChaos](https://github.com/umutkeskin1001-cell/HookChaos), [webhook-lab](https://github.com/xity4uu-a11y/webhook-lab) and [delivery-probe](https://github.com/sesenface-tech/delivery-probe). For network-level faults (latency, dropped connections), see [Toxiproxy](https://github.com/Shopify/toxiproxy).
+
+## Contributing
+
+Issues and pull requests are welcome. If a webhook bug bit you in production, open an issue describing it; it might become the next fault type or preset.
+
+## License
+
+[MIT](LICENSE)

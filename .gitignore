@@ -1,0 +1,5 @@
+/bin/
+/dist/
+.hook-quake/
+*.test
+*.out
