@@ -63,6 +63,11 @@ func newHarness(t *testing.T, cfg Config) *harness {
 	}
 	h := &harness{clk: schedule.NewFakeClock(t0), d: &fakeDeliverer{}, run: run, out: &strings.Builder{}}
 	h.pl = New(cfg, h.clk, h.d, run, &console.Printer{Out: h.out, Err: io.Discard})
+	// Always release the run's files: Windows cannot delete a temp dir with open files.
+	t.Cleanup(func() {
+		h.pl.Stop(time.Second)
+		_ = run.Close(t0)
+	})
 	return h
 }
 

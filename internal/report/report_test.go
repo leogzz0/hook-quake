@@ -116,8 +116,12 @@ func TestLoadAndWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	run.AppendDelivery(record.Delivery{Seq: 1, EventID: "evt_1", Copy: 1, Copies: 1, Attempt: 1, Outcome: "2xx", Status: 200})
-	run.Close(start.Add(time.Second))
+	if err := run.AppendDelivery(record.Delivery{Seq: 1, EventID: "evt_1", Copy: 1, Copies: 1, Attempt: 1, Outcome: "2xx", Status: 200}); err != nil {
+		t.Fatal(err)
+	}
+	if err := run.Close(start.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
 
 	r, err := Load(run.Dir)
 	if err != nil {

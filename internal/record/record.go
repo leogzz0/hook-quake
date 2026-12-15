@@ -78,6 +78,7 @@ type Run struct {
 
 	mu         sync.Mutex
 	deliveries *os.File
+	closed     bool
 }
 
 // Create makes a new run directory under root with a fresh short run ID.
@@ -167,10 +168,14 @@ func (r *Run) AppendDelivery(d Delivery) error {
 	return nil
 }
 
-// Close marks the run as ended and closes its files.
+// Close marks the run as ended and closes its files. Calling it again does nothing.
 func (r *Run) Close(endedAt time.Time) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.closed {
+		return nil
+	}
+	r.closed = true
 	r.meta.EndedAt = &endedAt
 	err := r.writeMetaLocked()
 	if cerr := r.deliveries.Close(); err == nil {
