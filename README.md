@@ -79,7 +79,7 @@ Each delivery prints one line:
 | `hook-quake run <scenario.yaml>` | Start the proxy, configured from a scenario file |
 | `hook-quake send <event.json>` | Inject an event by hand, for offline demos or providers without a sandbox |
 | `hook-quake replay <run-id>` | Re-deliver a recorded run with the same seed and timing |
-| `hook-quake report <run-id>` | Print the report of a past run |
+| `hook-quake report <run-id>` | Print the report of a past run (`last` for the most recent, `--json` for every delivery) |
 
 Main flags for `listen`:
 
@@ -147,19 +147,19 @@ hook-quake run payments-bad-day.yaml
 Every run ends with a summary, and writes `.hook-quake/runs/<run-id>/report.json` with one entry per delivery.
 
 ```
-hook-quake run payments-bad-day  seed=42  duration=00:02:14
+hook-quake run payments-bad-day  run=7c1e  seed=42  duration=00:02:14
 
 Received from provider     18 events
 Delivered to app           31 deliveries
   duplicated               7 events  (+11 copies)
   reordered                5 events
-  delayed (avg)            1.4s
+  delayed (avg)            1.4s  (12 events)
   provider retries         2
 
 App responses
   2xx                      27
-  5xx                      3   evt_8f2a (payment_intent.succeeded) x2, evt_91c0 x1
-  timeout                  1   evt_77de (invoice.paid)
+  5xx                      3     evt_8f2a (payment_intent.succeeded) x2, evt_91c0 (invoice.paid) x1
+  timeout                  1     evt_77de (invoice.paid) x1
 
 Replay     hook-quake replay 7c1e
 ```

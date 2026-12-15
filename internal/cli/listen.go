@@ -26,6 +26,7 @@ import (
 	"github.com/leogzz0/hook-quake/internal/pipeline"
 	"github.com/leogzz0/hook-quake/internal/proxy"
 	"github.com/leogzz0/hook-quake/internal/record"
+	"github.com/leogzz0/hook-quake/internal/report"
 	"github.com/leogzz0/hook-quake/internal/schedule"
 )
 
@@ -288,6 +289,19 @@ func Listen(ctx context.Context, o ListenOptions, stdout, stderr io.Writer) erro
 	if err := run.Close(time.Now()); err != nil {
 		return fmt.Errorf("close run: %w", err)
 	}
-	log.Infof("run %s saved to %s  (%d events received)", run.ID(), run.Dir, p.Received())
+	return finishRun(run.Dir, log)
+}
+
+// finishRun writes report.json and prints the run's summary.
+func finishRun(dir string, log *console.Printer) error {
+	r, err := report.Load(dir)
+	if err != nil {
+		return fmt.Errorf("build report: %w", err)
+	}
+	if err := report.Write(dir, r); err != nil {
+		return fmt.Errorf("write report.json: %w", err)
+	}
+	log.Infof("\n%s", report.Text(r.Summary))
+	log.Infof("Saved      %s", dir)
 	return nil
 }

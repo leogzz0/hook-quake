@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -186,6 +187,81 @@ func (r *Run) writeMeta() error {
 
 func (r *Run) writeMetaLocked() error {
 	return writeJSON(filepath.Join(r.Dir, "meta.json"), r.meta)
+}
+
+// ReadMeta reads meta.json from a run directory.
+func ReadMeta(dir string) (Meta, error) {
+	var m Meta
+	data, err := os.ReadFile(filepath.Join(dir, "meta.json"))
+	if err != nil {
+		return m, err
+	}
+	if err := json.Unmarshal(data, &m); err != nil {
+		return m, fmt.Errorf("meta.json: %w", err)
+	}
+	return m, nil
+}
+
+// CountEvents returns how many events a run recorded.
+func CountEvents(dir string) (int, error) {
+	matches, err := filepath.Glob(filepath.Join(dir, "events", "*.json"))
+	return len(matches), err
+}
+
+// FindRun resolves a run ID under root: an exact ID, a unique prefix of one,
+// or "last" for the most recently started run.
+func FindRun(root, id string) (string, error) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("no runs found in %s", root)
+		}
+		return "", err
+	}
+	var runs []string
+	for _, e := range entries {
+		if e.IsDir() {
+			if _, err := os.Stat(filepath.Join(root, e.Name(), "meta.json")); err == nil {
+				runs = append(runs, e.Name())
+			}
+		}
+	}
+	if len(runs) == 0 {
+		return "", fmt.Errorf("no runs found in %s", root)
+	}
+
+	if id == "last" {
+		var best string
+		var bestAt time.Time
+		for _, r := range runs {
+			m, err := ReadMeta(filepath.Join(root, r))
+			if err == nil && (best == "" || m.StartedAt.After(bestAt)) {
+				best, bestAt = r, m.StartedAt
+			}
+		}
+		if best == "" {
+			return "", fmt.Errorf("no readable runs in %s", root)
+		}
+		return filepath.Join(root, best), nil
+	}
+
+	var matches []string
+	for _, r := range runs {
+		if r == id {
+			return filepath.Join(root, r), nil
+		}
+		if strings.HasPrefix(r, id) {
+			matches = append(matches, r)
+		}
+	}
+	switch len(matches) {
+	case 0:
+		return "", fmt.Errorf("run %q not found in %s", id, root)
+	case 1:
+		return filepath.Join(root, matches[0]), nil
+	default:
+		return "", fmt.Errorf("run %q is ambiguous: %s", id, strings.Join(matches, ", "))
+	}
 }
 
 // ReadDeliveries reads deliveries.jsonl from a run directory.
