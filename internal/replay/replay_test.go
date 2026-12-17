@@ -72,15 +72,16 @@ func TestBuildSpeed(t *testing.T) {
 func TestSettingsOf(t *testing.T) {
 	s := SettingsOf(record.Meta{Settings: map[string]any{
 		"retry": false, "retry_backoff": "1s,2s", "timeout": "3s", "retry_on": []any{"5xx", "timeout"},
+		"tolerance": "2m",
 	}})
 	if !reflect.DeepEqual(s.RetryOn, map[deliver.Outcome]bool{deliver.Outcome5xx: true, deliver.OutcomeTimeout: true}) {
 		t.Errorf("retry_on = %v", s.RetryOn)
 	}
-	if s.Retry || !reflect.DeepEqual(s.Backoff, []time.Duration{time.Second, 2 * time.Second}) || s.Timeout != 3*time.Second {
+	if s.Retry || !reflect.DeepEqual(s.Backoff, []time.Duration{time.Second, 2 * time.Second}) || s.Timeout != 3*time.Second || s.Tolerance != 2*time.Minute {
 		t.Errorf("settings = %+v", s)
 	}
 	d := SettingsOf(record.Meta{})
-	if !d.Retry || len(d.Backoff) != 3 || d.Timeout != 10*time.Second {
+	if !d.Retry || len(d.Backoff) != 3 || d.Timeout != 10*time.Second || d.Tolerance != 5*time.Minute {
 		t.Errorf("defaults = %+v", d)
 	}
 }

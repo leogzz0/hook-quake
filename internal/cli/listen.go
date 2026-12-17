@@ -43,6 +43,7 @@ type listenFlags struct {
 	retry         string
 	retryBackoff  string
 	stale         string
+	tolerance     time.Duration
 	seed          string
 	recordDir     string
 }
@@ -59,17 +60,19 @@ type ListenOptions struct {
 	Delay         config.DurationRange
 	Retry         bool
 	Backoff       []time.Duration
-	Stale         bool
+	Stale         float64       // probability that an event is held past Tolerance
+	Tolerance     time.Duration // the provider's signature tolerance
 	Seed          int64
 	RecordDir     string
 
 	// Set by run (scenario files); zero values mean plain listen.
-	Command   string                            // "listen" or "run"
-	Name      string                            // scenario name
-	Scenario  string                            // scenario file path
-	RetryOn   map[deliver.Outcome]bool          // nil: every non-2xx outcome
-	FaultsFor func(e *event.Event) fault.Config // per-event faults from rules
-	Rules     int                               // number of rules, for display
+	Command    string                            // "listen" or "run"
+	Name       string                            // scenario name
+	Scenario   string                            // scenario file path
+	RetryOn    map[deliver.Outcome]bool          // nil: every non-2xx outcome
+	FaultsFor  func(e *event.Event) fault.Config // per-event faults from rules
+	Rules      int                               // number of rules, for display
+	RuleFaults []fault.Config                    // each rule's faults, for the lateness check
 }
 
 func newListenCmd() *cobra.Command {
@@ -102,7 +105,8 @@ func newListenCmd() *cobra.Command {
 	fl.StringVar(&f.delay, "delay", "0s", "fixed (2s) or random (0-5s) delay before each delivery")
 	fl.StringVar(&f.retry, "retry", "on", "retry like a provider on non-2xx or timeout (on|off)")
 	fl.StringVar(&f.retryBackoff, "retry-backoff", "5s,30s,2m", "wait before each retry; the list length is the retry limit")
-	fl.StringVar(&f.stale, "stale", "off", "allow delays past the signature tolerance window (on|off)")
+	fl.StringVar(&f.stale, "stale", "off", "probability (0 to 1, or on for every event) that an event is held past the signature tolerance")
+	fl.DurationVar(&f.tolerance, "tolerance", fault.DefaultTolerance, "your provider's signature tolerance (Stripe: 5m)")
 	fl.StringVar(&f.seed, "seed", "", "makes a run reproducible (default random, printed at start)")
 	fl.StringVar(&f.recordDir, "record", ".hook-quake/runs", "where runs are stored")
 	_ = cmd.MarkFlagRequired("forward")
@@ -152,9 +156,13 @@ func (f listenFlags) validate() (ListenOptions, error) {
 	if o.Retry, err = parseOnOff(f.retry); err != nil {
 		return o, fmt.Errorf("--retry: %w", err)
 	}
-	if o.Stale, err = parseOnOff(f.stale); err != nil {
+	if o.Stale, err = parseStale(f.stale); err != nil {
 		return o, fmt.Errorf("--stale: %w", err)
 	}
+	if f.tolerance <= 0 {
+		return o, fmt.Errorf("--tolerance must be positive")
+	}
+	o.Tolerance = f.tolerance
 
 	if f.seed == "" {
 		o.Seed, err = randomSeed()
@@ -189,6 +197,21 @@ func parseOnOff(s string) (bool, error) {
 	return false, fmt.Errorf("%q: want on or off", s)
 }
 
+// parseStale reads off, on (every event) or a probability.
+func parseStale(s string) (float64, error) {
+	switch s {
+	case "off":
+		return 0, nil
+	case "on":
+		return 1, nil
+	}
+	p, err := config.ParseProbability(s)
+	if err != nil {
+		return 0, fmt.Errorf("%q: want off, on, or a probability from 0 to 1", s)
+	}
+	return p, nil
+}
+
 // randomSeed returns a positive seed that is short enough to retype.
 func randomSeed() (int64, error) {
 	var b [8]byte
@@ -217,6 +240,9 @@ func (o ListenOptions) faultSummary() string {
 		}
 		parts = append(parts, retry)
 	}
+	if o.Stale > 0 {
+		parts = append(parts, fmt.Sprintf("stale %g (held %s)", o.Stale, console.FormatDuration(o.faults().StaleHold())))
+	}
 	if o.Rules > 0 {
 		parts = append(parts, count(o.Rules, "rule", "rules"))
 	}
@@ -224,6 +250,51 @@ func (o ListenOptions) faultSummary() string {
 		return "none (pass-through)"
 	}
 	return strings.Join(parts, " · ")
+}
+
+// faults returns the run's base fault settings.
+func (o ListenOptions) faults() fault.Config {
+	return fault.Config{
+		Dup: o.Dup, DupCount: o.DupCount, DupSpacing: o.DupSpacing, Delay: o.Delay,
+		Stale: o.Stale, Tolerance: o.Tolerance,
+	}
+}
+
+// latest is the worst-case time from receiving an event to its last
+// delivery, ignoring stale holds: reorder window, delay, duplicate spacing,
+// then every retry wait plus a timed-out attempt before each.
+func (o ListenOptions) latest() time.Duration {
+	worst := o.faults().Latest()
+	for _, c := range o.RuleFaults {
+		worst = max(worst, c.Latest())
+	}
+	worst += o.ReorderWindow
+	if o.Retry {
+		for _, b := range o.Backoff {
+			worst += b + o.Timeout
+		}
+	}
+	return worst
+}
+
+// latenessNote warns when settings can make a delivery older than the
+// signature tolerance by accident, which real providers never do: they sign
+// every attempt when they send it. Empty when there is nothing to warn about.
+func (o ListenOptions) latenessNote() []string {
+	tol := o.Tolerance
+	if tol <= 0 {
+		tol = fault.DefaultTolerance
+	}
+	worst := o.latest()
+	if o.Stale > 0 || worst < tol {
+		return nil
+	}
+	return []string{
+		fmt.Sprintf("note: a delivery can arrive up to %s after it was received, past the %s",
+			console.FormatDuration(worst), console.FormatDuration(tol)),
+		"      signature tolerance; if your app checks signature timestamps it will reject it.",
+		"      Shorten the delays or retry backoff, or set --tolerance to your provider's window.",
+	}
 }
 
 // outcomeNames lists outcomes in a fixed order.
@@ -272,7 +343,7 @@ func Listen(ctx context.Context, o ListenOptions, stdout, stderr io.Writer) erro
 			"dup": o.Dup, "dup_count": o.DupCount.String(), "dup_spacing": o.DupSpacing.String(),
 			"reorder_window": o.ReorderWindow.String(), "delay": o.Delay.String(),
 			"retry": o.Retry, "retry_backoff": joinDurations(o.Backoff), "retry_on": outcomeNames(retryOn),
-			"stale": o.Stale, "scenario": o.Scenario, "rules": o.Rules,
+			"stale": o.Stale, "tolerance": o.Tolerance.String(), "scenario": o.Scenario, "rules": o.Rules,
 		},
 	})
 	if err != nil {
@@ -281,10 +352,8 @@ func Listen(ctx context.Context, o ListenOptions, stdout, stderr io.Writer) erro
 	}
 
 	pl := pipeline.New(pipeline.Config{
-		Seed: o.Seed,
-		Faults: fault.Config{
-			Dup: o.Dup, DupCount: o.DupCount, DupSpacing: o.DupSpacing, Delay: o.Delay,
-		},
+		Seed:          o.Seed,
+		Faults:        o.faults(),
 		ReorderWindow: o.ReorderWindow,
 		FaultsFor:     o.FaultsFor,
 		Retry:         o.Retry,
@@ -302,8 +371,8 @@ func Listen(ctx context.Context, o ListenOptions, stdout, stderr io.Writer) erro
 	log.Infof("  receiving on  http://localhost:%d", o.Port)
 	log.Infof("  forwarding to %s", o.Forward)
 	log.Infof("  faults        %s", o.faultSummary())
-	if o.Stale {
-		log.Infof("  note: --stale is not applied yet in this build")
+	for _, line := range o.latenessNote() {
+		log.Infof("  %s", line)
 	}
 	log.Infof("")
 

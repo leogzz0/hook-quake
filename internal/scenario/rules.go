@@ -18,6 +18,7 @@ type Overrides struct {
 	DupCount   *config.IntRange
 	DupSpacing *config.DurationRange
 	Delay      *config.DurationRange
+	Stale      *float64
 }
 
 // Apply writes the set fields into cfg.
@@ -33,6 +34,9 @@ func (o Overrides) Apply(cfg *fault.Config) {
 	}
 	if o.Delay != nil {
 		cfg.Delay = *o.Delay
+	}
+	if o.Stale != nil {
+		cfg.Stale = *o.Stale
 	}
 }
 
@@ -98,6 +102,17 @@ func lookup(doc any, path []string) (any, bool) {
 		}
 	}
 	return cur, true
+}
+
+// RuleFaults returns each rule's fault settings applied on top of the
+// scenario's, for checks that need the worst case over all events.
+func (s *Scenario) RuleFaults() []fault.Config {
+	out := make([]fault.Config, len(s.Rules))
+	for i, r := range s.Rules {
+		out[i] = s.Faults
+		r.Overrides.Apply(&out[i])
+	}
+	return out
 }
 
 // FaultsFor returns the fault settings for e: the scenario's faults with every

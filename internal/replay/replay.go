@@ -14,6 +14,7 @@ import (
 	"github.com/leogzz0/hook-quake/internal/config"
 	"github.com/leogzz0/hook-quake/internal/deliver"
 	"github.com/leogzz0/hook-quake/internal/event"
+	"github.com/leogzz0/hook-quake/internal/fault"
 	"github.com/leogzz0/hook-quake/internal/pipeline"
 	"github.com/leogzz0/hook-quake/internal/record"
 )
@@ -62,6 +63,7 @@ func Build(events []*event.Event, ds []record.Delivery, speed float64) (Schedule
 				At:        at,
 				Delay:     time.Duration(d.DelayMS) * time.Millisecond,
 				Reordered: has(d.Faults, "reordered"),
+				Stale:     has(d.Faults, "stale"),
 			})
 			s.Span = max(s.Span, at)
 		}
@@ -77,12 +79,17 @@ type Settings struct {
 	RetryOn map[deliver.Outcome]bool
 	Backoff []time.Duration
 	Timeout time.Duration
+	// Tolerance is the run's signature tolerance, for the old-signature warning.
+	Tolerance time.Duration
 }
 
 // SettingsOf reads the retry and timeout settings recorded in a run's meta,
 // falling back to the listen defaults for anything missing.
 func SettingsOf(m record.Meta) Settings {
-	s := Settings{Retry: true, RetryOn: pipeline.RetryOnNon2xx, Backoff: pipeline.DefaultBackoff, Timeout: 10 * time.Second}
+	s := Settings{
+		Retry: true, RetryOn: pipeline.RetryOnNon2xx, Backoff: pipeline.DefaultBackoff,
+		Timeout: 10 * time.Second, Tolerance: fault.DefaultTolerance,
+	}
 	if v, ok := m.Settings["retry"].(bool); ok {
 		s.Retry = v
 	}
@@ -99,6 +106,11 @@ func SettingsOf(m record.Meta) Settings {
 			}
 		}
 		s.RetryOn = on
+	}
+	if v, ok := m.Settings["tolerance"].(string); ok {
+		if d, err := time.ParseDuration(v); err == nil && d > 0 {
+			s.Tolerance = d
+		}
 	}
 	if v, ok := m.Settings["timeout"].(string); ok {
 		if d, err := time.ParseDuration(v); err == nil && d > 0 {

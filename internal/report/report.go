@@ -37,6 +37,7 @@ type Summary struct {
 	Reordered  int           `json:"reordered_events"`
 	Delayed    int           `json:"delayed_events"`
 	AvgDelayMS int64         `json:"avg_delay_ms"`
+	Stale      int           `json:"stale_events"`
 	Retries    int           `json:"provider_retries"`
 	Cancelled  int           `json:"cancelled"`
 	Responses  []OutcomeLine `json:"responses"`
@@ -89,6 +90,7 @@ func Build(meta record.Meta, received int, ds []record.Delivery) Report {
 	dupCopies := map[evKey]int{}
 	reordered := map[evKey]bool{}
 	delays := map[evKey]int64{}
+	stale := map[evKey]bool{}
 	byOutcome := map[string]int{}
 	failed := map[string]map[evKey]*EventCount{}
 	failedOrder := map[string][]evKey{}
@@ -111,6 +113,8 @@ func Build(meta record.Meta, received int, ds []record.Delivery) Report {
 				reordered[k] = true
 			case "delayed":
 				delays[k] = d.DelayMS
+			case "stale":
+				stale[k] = true
 			}
 		}
 		byOutcome[d.Outcome]++
@@ -134,6 +138,7 @@ func Build(meta record.Meta, received int, ds []record.Delivery) Report {
 	}
 	s.Reordered = len(reordered)
 	s.Delayed = len(delays)
+	s.Stale = len(stale)
 	if len(delays) > 0 {
 		var sum int64
 		for _, ms := range delays {
@@ -207,6 +212,9 @@ func Text(s Summary) string {
 	row("  duplicated", plural(s.Duplicated, "event")+fmt.Sprintf("  (+%s)", plural(s.ExtraCopy, "copy")))
 	row("  reordered", plural(s.Reordered, "event"))
 	row("  delayed (avg)", fmt.Sprintf("%s  (%s)", seconds(s.AvgDelayMS), plural(s.Delayed, "event")))
+	if s.Stale > 0 {
+		row("  stale (past tolerance)", plural(s.Stale, "event"))
+	}
 	row("  provider retries", fmt.Sprint(s.Retries))
 	if s.Cancelled > 0 {
 		row("  cancelled at stop", plural(s.Cancelled, "delivery"))

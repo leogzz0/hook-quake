@@ -22,9 +22,6 @@ import (
 	"github.com/leogzz0/hook-quake/internal/schedule"
 )
 
-// signatureTolerance is the shortest common provider tolerance (Stripe's).
-const signatureTolerance = 5 * time.Minute
-
 // ReplayOptions configures a replay.
 type ReplayOptions struct {
 	RunID     string
@@ -137,10 +134,10 @@ func Replay(ctx context.Context, o ReplayOptions, stdout, stderr io.Writer) erro
 	if sched.Skipped > 0 {
 		log.Infof("  skipping     %s never delivered in the original run", count(sched.Skipped, "event", "events"))
 	}
-	if signed(events) && time.Since(meta.StartedAt) > signatureTolerance {
-		log.Infof("  note: these events carry signatures from %s ago; providers that check",
-			console.FormatDuration(time.Since(meta.StartedAt)))
-		log.Infof("        timestamps (Stripe: 5 minutes) will reject them unless your app relaxes that check")
+	if signed(events) && time.Since(meta.StartedAt) > settings.Tolerance {
+		log.Infof("  note: these events carry signatures from %s ago, past the %s tolerance;",
+			console.FormatDuration(time.Since(meta.StartedAt)), console.FormatDuration(settings.Tolerance))
+		log.Infof("        apps that check signature timestamps will reject them unless they relax that check")
 	}
 	log.Infof("")
 

@@ -10,7 +10,7 @@ func validFlags() listenFlags {
 	return listenFlags{
 		port: 4400, forward: "http://localhost:8000/webhooks", timeout: 10 * time.Second,
 		dup: "0", dupCount: "1-2", dupSpacing: "0-2s", reorderWindow: "0s", delay: "0s", retryBackoff: "none",
-		retry: "on", stale: "off", recordDir: ".hook-quake/runs",
+		retry: "on", stale: "off", tolerance: 5 * time.Minute, recordDir: ".hook-quake/runs",
 	}
 }
 
@@ -21,7 +21,7 @@ func TestValidateReadmeExample(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if o.Seed != 42 || o.Dup != 0.3 || o.ReorderWindow != 5*time.Second || o.Delay.Max != 3*time.Second || !o.Retry || o.Stale {
+	if o.Seed != 42 || o.Dup != 0.3 || o.ReorderWindow != 5*time.Second || o.Delay.Max != 3*time.Second || !o.Retry || o.Stale != 0 {
 		t.Errorf("options = %+v", o)
 	}
 	if o.faultSummary() == "none (pass-through)" {
@@ -57,6 +57,9 @@ func TestValidateErrors(t *testing.T) {
 		{func(f *listenFlags) { f.delay = "5" }, "--delay"},
 		{func(f *listenFlags) { f.retry = "maybe" }, "--retry"},
 		{func(f *listenFlags) { f.seed = "abc" }, "--seed"},
+		{func(f *listenFlags) { f.stale = "sometimes" }, "--stale"},
+		{func(f *listenFlags) { f.stale = "2" }, "--stale"},
+		{func(f *listenFlags) { f.tolerance = 0 }, "--tolerance"},
 	}
 	for _, tt := range tests {
 		f := validFlags()
@@ -65,5 +68,48 @@ func TestValidateErrors(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), tt.want) {
 			t.Errorf("want error containing %q, got %v", tt.want, err)
 		}
+	}
+}
+
+func TestValidateStale(t *testing.T) {
+	for in, want := range map[string]float64{"off": 0, "on": 1, "0.25": 0.25} {
+		f := validFlags()
+		f.stale = in
+		o, err := f.validate()
+		if err != nil {
+			t.Fatalf("--stale %s: %v", in, err)
+		}
+		if o.Stale != want {
+			t.Errorf("--stale %s = %g, want %g", in, o.Stale, want)
+		}
+	}
+}
+
+func TestLatenessNote(t *testing.T) {
+	f := validFlags()
+	f.retryBackoff = "5s,30s,2m" // 2m35s of waits + 3 timeouts of 10s: under 5m
+	o, err := f.validate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if note := o.latenessNote(); note != nil {
+		t.Errorf("default settings should not warn, got %q", note)
+	}
+
+	f.retryBackoff = "5s,30s,2m,10m"
+	if o, err = f.validate(); err != nil {
+		t.Fatal(err)
+	}
+	if o.latest() != 5*time.Second+30*time.Second+2*time.Minute+10*time.Minute+4*10*time.Second {
+		t.Errorf("latest = %s", o.latest())
+	}
+	note := o.latenessNote()
+	if len(note) == 0 || !strings.Contains(note[0], "13m15s") || !strings.Contains(note[0], "5m0s") {
+		t.Errorf("want a note about 13m15s past 5m0s, got %q", note)
+	}
+
+	o.Stale = 0.1 // stale runs are late on purpose
+	if o.latenessNote() != nil {
+		t.Error("no note expected with --stale")
 	}
 }

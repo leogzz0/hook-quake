@@ -4,7 +4,7 @@
 
 hook-quake is a local proxy and CLI that sits between a webhook provider and your app. It re-delivers events the way real providers behave on a bad day: duplicated, out of order, late, and retried. It only speaks HTTP, so it works with any language or framework.
 
-> **Status:** early development. The first release (v0.1.0) is in progress, and the commands below describe the planned interface.
+> **Status:** early development. Every command below works when built from source; the first release (v0.1.0) is in progress.
 
 ---
 
@@ -69,7 +69,7 @@ Each delivery prints one line:
 | Reorder | Holds events inside a time window and delivers them shuffled | State machines that trust arrival order |
 | Delay | Waits a fixed or random time before delivering | Races between the webhook and the user's own request |
 | Provider retry | Re-delivers on a backoff schedule when your app answers non-2xx or times out | Handlers that partly succeed, fail, then repeat the successful part |
-| Stale timestamp (opt-in, `--stale`) | Delays events past the provider's signature tolerance window | Missing or wrong timestamp checks |
+| Stale timestamp (opt-in, `--stale`) | Holds some events until the provider's signature tolerance has passed, then delivers them | Missing or wrong timestamp checks |
 
 ## Commands
 
@@ -95,9 +95,12 @@ Main flags for `listen`:
 | `--delay` | `0s` | Fixed (`2s`) or random (`0-5s`) delay before each delivery |
 | `--retry` | `on` | Retry like a provider on non-2xx or timeout |
 | `--retry-backoff` | `5s,30s,2m` | Wait before each retry; the number of entries is the retry limit |
-| `--stale` | `off` | Allow delays past the signature tolerance window |
+| `--stale` | `off` | Probability (0 to 1, or `on` for every event) that an event is held past the signature tolerance |
+| `--tolerance` | `5m` | Your provider's signature tolerance (Stripe: 5m) |
 | `--seed` | random | Makes a run reproducible; printed at the start of every run |
 | `--record` | `.hook-quake/runs` | Where runs are stored |
+
+A stale event is held for the tolerance plus a tenth of it (at most 30s more), so 5m30s with Stripe's default. Your app should reject it. A stale event is never retried, because a real provider signs each retry afresh and hook-quake can't. Without `--stale`, hook-quake warns at start when your delays and retries could push a delivery past the tolerance by accident.
 
 ## Scenario files
 
@@ -144,9 +147,9 @@ hook-quake run payments-bad-day.yaml --seed 7     # flags override the file: --s
 hook-quake run payments-bad-day.yaml --check      # validate and print what it would do, then exit
 ```
 
-Only `version` and `forward.url` are required. Everything else defaults to what `listen` does: no faults, port 4400, a 10s timeout, and retries on any non-2xx answer after 5s, 30s and 2m. `on_status` accepts `3xx`, `4xx`, `5xx`, `timeout`, `error` and `non-2xx`. An empty `backoff: []` turns retries off.
+Only `version` and `forward.url` are required. Everything else defaults to what `listen` does: no faults, port 4400, a 10s timeout, and retries on any non-2xx answer after 5s, 30s and 2m. `on_status` accepts `3xx`, `4xx`, `5xx`, `timeout`, `error` and `non-2xx`. An empty `backoff: []` turns retries off. Stale events are set with `stale: {probability: 0.1, tolerance: 5m}` under `faults`.
 
-**Rules** change the duplicate and delay faults for matching events. A rule matches when the event's JSON value at `json_path` equals `equals`. Paths are dotted, like `$.type` or `$.data.object.status`. A rule only replaces the fields it sets; the rest come from the top-level `faults`. When several rules match, they apply in order, so a later rule wins. Reorder and retry apply to the whole run, so they can't be set in a rule.
+**Rules** change the duplicate, delay and stale faults for matching events. A rule matches when the event's JSON value at `json_path` equals `equals`. Paths are dotted, like `$.type` or `$.data.object.status`. A rule only replaces the fields it sets; the rest come from the top-level `faults`. When several rules match, they apply in order, so a later rule wins. Reorder, retry and the stale tolerance apply to the whole run, so they can't be set in a rule.
 
 Mistakes are reported all at once, with the line of each one:
 
@@ -155,6 +158,33 @@ hook-quake: invalid scenario:
   payments-bad-day.yaml:7: forward.url: want an http:// or https:// URL, got "localhost:8000"
   payments-bad-day.yaml:12: unknown field "probabilty"
 ```
+
+## Sending events by hand
+
+No sandbox, no internet, or a demo to give? `send` plays the provider: it posts events from JSON files to hook-quake, which then applies its faults as usual.
+
+```bash
+hook-quake send fixtures/payment_succeeded.json          # one event object
+hook-quake send fixtures/checkout.json --interval 500ms   # an array of events, sent in order
+cat event.json | hook-quake send -                        # from stdin
+
+# Sign like Stripe, so your app's signature check passes
+HOOK_QUAKE_SECRET=whsec_... hook-quake send event.json --sign stripe
+
+# Sign as if the event were 10 minutes old: your app should answer 4xx
+hook-quake send event.json --sign stripe --sign-age 10m --to http://localhost:8000/webhooks
+```
+
+Each event is sent byte for byte as it is written in the file. `send` exits with an error if any event got a non-2xx answer, so it also works as a quick check in CI.
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--to` | `http://localhost:4400` | Where to send: hook-quake, or your app directly |
+| `--header`, `-H` | none | Extra header, `"Name: value"` (repeatable) |
+| `--sign` | none | Sign each event like a provider: `stripe` |
+| `--secret` | `$HOOK_QUAKE_SECRET` | Signing secret |
+| `--sign-age` | `0s` | Backdate the signature, to test timestamp checks |
+| `--interval` | `0s` | Wait between events |
 
 ## Reports
 

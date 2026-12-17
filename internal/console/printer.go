@@ -42,6 +42,12 @@ func FormatDelivery(d record.Delivery) string {
 		case "duplicate": // already shown as "copy n/m"
 		case "delayed":
 			tags = append(tags, "delayed "+FormatDuration(time.Duration(d.DelayMS)*time.Millisecond))
+		case "stale":
+			if d.DelayMS > 0 {
+				tags = append(tags, "stale (held "+FormatDuration(time.Duration(d.DelayMS)*time.Millisecond)+")")
+			} else {
+				tags = append(tags, "stale")
+			}
 		default:
 			tags = append(tags, f)
 		}

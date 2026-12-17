@@ -106,3 +106,64 @@ func TestShuffleDependsOnSetNotOrder(t *testing.T) {
 		t.Errorf("lost elements: %v", a)
 	}
 }
+
+func TestStaleKeepsOtherDecisions(t *testing.T) {
+	stale := chaos
+	stale.Stale = 0.2
+	stale.Tolerance = 5 * time.Minute
+
+	p := NewPlanner(42)
+	held := 0
+	for _, id := range ids(1000) {
+		ident := p.Identity(id)
+		plain, got := p.Plan(ident, chaos), p.Plan(ident, stale)
+		if len(got.Copies) != len(plain.Copies) {
+			t.Fatalf("%s: stale changed the copy count", ident)
+		}
+		if !got.Copies[0].Stale {
+			if !reflect.DeepEqual(got, plain) {
+				t.Fatalf("%s: turning stale on changed a non-stale event: %+v vs %+v", ident, got, plain)
+			}
+			continue
+		}
+		held++
+		hold := 5*time.Minute + 30*time.Second
+		if got.Copies[0].At != hold || got.Copies[0].Delay != hold {
+			t.Fatalf("%s: first stale copy %+v, want held %s", ident, got.Copies[0], hold)
+		}
+		for i, c := range got.Copies {
+			// Extra copies keep their spacing, counted from the hold.
+			want := plain.Copies[i].At - plain.Copies[0].At + hold
+			if !c.Stale || c.At != want {
+				t.Fatalf("%s: copy %d = %+v, want stale at %s", ident, c.N, c, want)
+			}
+		}
+	}
+	if held < 150 || held > 250 {
+		t.Errorf("held %d of 1000 events at p=0.2", held)
+	}
+}
+
+func TestStaleHold(t *testing.T) {
+	for tol, want := range map[time.Duration]time.Duration{
+		5 * time.Minute: 5*time.Minute + 30*time.Second,
+		time.Hour:       time.Hour + 30*time.Second, // margin capped
+		3 * time.Second: 3300 * time.Millisecond,
+		0:               5*time.Minute + 30*time.Second, // default tolerance
+	} {
+		if got := (Config{Tolerance: tol}).StaleHold(); got != want {
+			t.Errorf("StaleHold(%s) = %s, want %s", tol, got, want)
+		}
+	}
+}
+
+func TestLatest(t *testing.T) {
+	if got := chaos.Latest(); got != 3*time.Second+2*2*time.Second {
+		t.Errorf("Latest = %s", got)
+	}
+	noDup := chaos
+	noDup.Dup = 0
+	if got := noDup.Latest(); got != 3*time.Second {
+		t.Errorf("Latest without duplicates = %s", got)
+	}
+}

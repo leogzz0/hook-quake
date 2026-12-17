@@ -53,6 +53,9 @@ With --check, only validate the file and print what it would do.`,
 				for i, r := range s.Rules {
 					fmt.Fprintf(out, "  rule %d        %s == %q\n", i+1, r.PathText, r.Equals)
 				}
+				for _, line := range o.latenessNote() {
+					fmt.Fprintf(out, "  %s\n", line)
+				}
 				return nil
 			}
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
@@ -82,12 +85,15 @@ func (f runFlags) options(cmd *cobra.Command, s *scenario.Scenario) (ListenOptio
 		DupCount:      s.Faults.DupCount,
 		DupSpacing:    s.Faults.DupSpacing,
 		Delay:         s.Faults.Delay,
+		Stale:         s.Faults.Stale,
+		Tolerance:     s.Faults.Tolerance,
 		ReorderWindow: s.ReorderWindow,
 		Retry:         s.Retry,
 		RetryOn:       s.RetryOn,
 		Backoff:       s.Backoff,
 		RecordDir:     f.recordDir,
 		Rules:         len(s.Rules),
+		RuleFaults:    s.RuleFaults(),
 	}
 	if len(s.Rules) > 0 {
 		o.FaultsFor = s.FaultsFor

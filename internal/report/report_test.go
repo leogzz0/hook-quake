@@ -174,3 +174,21 @@ func TestCompare(t *testing.T) {
 		t.Errorf("outcomes out of order:\n%s", got)
 	}
 }
+
+func TestStaleCounted(t *testing.T) {
+	meta, ds := sample()
+	if s := Build(meta, 3, ds).Summary; s.Stale != 0 || strings.Contains(Text(s), "stale") {
+		t.Errorf("no stale events, but Stale=%d or a stale row:\n%s", s.Stale, Text(s))
+	}
+	ds = append(ds, record.Delivery{
+		Seq: 4, EventID: "evt_old", Type: "invoice.paid", Copy: 1, Copies: 1, Attempt: 1,
+		Outcome: "4xx", Status: 400, Faults: []string{"stale"}, DelayMS: 330_000,
+	})
+	s := Build(meta, 4, ds).Summary
+	if s.Stale != 1 || s.Delayed != 2 {
+		t.Errorf("Stale=%d Delayed=%d, want 1 and 2 (a stale hold is not a delay)", s.Stale, s.Delayed)
+	}
+	if !strings.Contains(Text(s), "  stale (past tolerance)   1 event\n") {
+		t.Errorf("text:\n%s", Text(s))
+	}
+}

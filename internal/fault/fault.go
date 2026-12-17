@@ -25,13 +25,42 @@ type Config struct {
 	DupCount   config.IntRange      // extra copies when duplicated
 	DupSpacing config.DurationRange // gap before each extra copy
 	Delay      config.DurationRange // delay before the first copy
+	Stale      float64              // probability that an event is held past the signature tolerance
+	Tolerance  time.Duration        // the provider's signature tolerance (Stripe: 5m)
+}
+
+// MaxStaleMargin caps how far past the tolerance a stale event is held.
+// The margin (a tenth of the tolerance) keeps the event clearly too old even
+// with some clock skew between provider and app.
+const MaxStaleMargin = 30 * time.Second
+
+// DefaultTolerance is Stripe's signature tolerance, the shortest common one.
+const DefaultTolerance = 5 * time.Minute
+
+// StaleHold is how long after release a stale event's first copy is sent.
+func (c Config) StaleHold() time.Duration {
+	t := c.Tolerance
+	if t <= 0 {
+		t = DefaultTolerance
+	}
+	return t + min(t/10, MaxStaleMargin)
+}
+
+// Latest is the latest a copy can be planned for after release, ignoring stale holds.
+func (c Config) Latest() time.Duration {
+	latest := c.Delay.Max
+	if c.Dup > 0 {
+		latest += time.Duration(c.DupCount.Max) * c.DupSpacing.Max
+	}
+	return latest
 }
 
 // Copy is one planned delivery of an event, before retries.
 type Copy struct {
 	N     int           // 1-based copy number
 	At    time.Duration // when to send, relative to the event's release
-	Delay time.Duration // the delay fault applied to the first copy
+	Delay time.Duration // the delay (or stale hold) applied to the first copy
+	Stale bool          // sent after the signature tolerance has passed
 }
 
 // Plan is the set of deliveries planned for one event.
@@ -74,13 +103,23 @@ func (p *Planner) Plan(identity string, cfg Config) Plan {
 	dupRoll := rng.Float64()
 	extra := intIn(rng, cfg.DupCount)
 	delay := durIn(rng, cfg.Delay)
+	var spacing []time.Duration
+	for i := 0; i < extra; i++ {
+		spacing = append(spacing, durIn(rng, cfg.DupSpacing))
+	}
+	// Drawn last, so turning stale on keeps every other decision of a seed.
+	staleRoll := rng.Float64()
 
-	copies := []Copy{{N: 1, At: delay, Delay: delay}}
+	stale := cfg.Stale > 0 && staleRoll < cfg.Stale
+	if stale {
+		delay = cfg.StaleHold() // replaces the delay fault: the event is held, then sent stale
+	}
+	copies := []Copy{{N: 1, At: delay, Delay: delay, Stale: stale}}
 	if cfg.Dup > 0 && dupRoll < cfg.Dup {
 		at := delay
-		for i := 0; i < extra; i++ {
-			at += durIn(rng, cfg.DupSpacing)
-			copies = append(copies, Copy{N: i + 2, At: at})
+		for i, gap := range spacing {
+			at += gap
+			copies = append(copies, Copy{N: i + 2, At: at, Stale: stale})
 		}
 	}
 	return Plan{Identity: identity, Copies: copies}

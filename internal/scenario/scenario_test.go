@@ -142,6 +142,18 @@ faults:
 			`s.yaml:3: forward.url: want an http:// or https:// URL, got "localhost"`,
 			`s.yaml:6: unknown field "probabilty"`,
 		}},
+		{"bad stale", `version: 1
+forward: {url: http://x}
+faults:
+  stale: {probability: often, tolerance: 0s}
+rules:
+  - match: {json_path: $.type, equals: a}
+    faults: {stale: {tolerance: 1m}}
+`, []string{
+			`s.yaml:4: faults.stale.probability: want a number from 0 to 1, got "often"`,
+			`s.yaml:4: faults.stale.tolerance: must be positive`,
+			`s.yaml:7: rules[0].faults.stale.tolerance: tolerance applies to the whole run; set it in the top-level faults`,
+		}},
 		{"wrong version", "version: 2\nforward: {url: http://x}\n", []string{
 			`s.yaml:1: version: unsupported version "2"; this hook-quake reads version 1`,
 		}},
@@ -225,5 +237,37 @@ func TestEmptyBackoffDisablesRetries(t *testing.T) {
 	}
 	if len(s.Backoff) != 0 {
 		t.Errorf("backoff = %v, want none", s.Backoff)
+	}
+}
+
+func TestStale(t *testing.T) {
+	s, err := Parse("s.yaml", []byte(`version: 1
+forward: {url: http://x}
+faults:
+  stale: {probability: 0.1, tolerance: 3m}
+rules:
+  - match: {json_path: $.type, equals: invoice.paid}
+    faults: {stale: {probability: on}}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Faults.Stale != 0.1 || s.Faults.Tolerance != 3*time.Minute {
+		t.Errorf("faults = %+v", s.Faults)
+	}
+	got := s.FaultsFor(ev(`{"type":"invoice.paid"}`))
+	if got.Stale != 1 || got.Tolerance != 3*time.Minute {
+		t.Errorf("rule faults = %+v", got)
+	}
+	if rf := s.RuleFaults(); len(rf) != 1 || rf[0] != got {
+		t.Errorf("RuleFaults = %+v", rf)
+	}
+
+	def, err := Parse("s.yaml", []byte("version: 1\nforward: {url: http://x}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.Faults.Stale != 0 || def.Faults.Tolerance != 5*time.Minute {
+		t.Errorf("default stale = %+v", def.Faults)
 	}
 }

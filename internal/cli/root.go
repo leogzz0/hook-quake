@@ -1,11 +1,7 @@
 // Package cli defines the hook-quake commands.
 package cli
 
-import (
-	"fmt"
-
-	"github.com/spf13/cobra"
-)
+import "github.com/spf13/cobra"
 
 // Version is set at build time with -ldflags "-X github.com/leogzz0/hook-quake/internal/cli.Version=…".
 var Version = "dev"
@@ -25,20 +21,9 @@ duplicated, out of order, late, and retried.`,
 	root.AddCommand(
 		newListenCmd(),
 		newRunCmd(),
-		planned("send <event.json>", "Inject an event by hand, for offline demos or providers without a sandbox"),
+		newSendCmd(),
 		newReplayCmd(),
 		newReportCmd(),
 	)
 	return root
-}
-
-// planned is a placeholder for a command that is not built yet.
-func planned(use, short string) *cobra.Command {
-	return &cobra.Command{
-		Use:   use,
-		Short: short + " (not available yet)",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			return fmt.Errorf("%q is not available yet: it is planned for v0.1.0", cmd.Name())
-		},
-	}
 }

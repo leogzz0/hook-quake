@@ -358,3 +358,34 @@ func TestReplaySendsAtRecordedOffsets(t *testing.T) {
 		t.Errorf("deliveries:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
+
+func TestStaleIsHeldAndNotRetried(t *testing.T) {
+	h := newHarness(t, Config{
+		Seed:   1,
+		Faults: fault.Config{Stale: 1, Tolerance: time.Minute, DupCount: config.IntRange{Min: 1, Max: 1}},
+		Retry:  true, RetryOn: RetryOnNon2xx, Backoff: DefaultBackoff,
+	})
+	h.d.respond = func(string, int) int { return 400 } // the app rejects the old signature
+	h.submit("evt_1")
+
+	h.clk.Advance(66*time.Second - time.Millisecond) // 1m tolerance + a tenth of it
+	if len(h.d.sent) != 0 {
+		t.Fatal("stale event sent before the tolerance passed")
+	}
+	h.clk.Advance(time.Millisecond)
+	if len(h.d.sent) != 1 {
+		t.Fatalf("%d attempts at the hold, want 1", len(h.d.sent))
+	}
+	h.clk.Advance(time.Hour)
+	ds := h.deliveries(t)
+	if len(ds) != 1 {
+		t.Fatalf("stale copy was retried: %+v", ds)
+	}
+	d := ds[0]
+	if d.OffsetMS != 66_000 || d.DelayMS != 66_000 || !reflect.DeepEqual(d.Faults, []string{"stale"}) {
+		t.Errorf("delivery = %+v", d)
+	}
+	if !strings.Contains(h.out.String(), "stale (held 1m6s)  · 400") {
+		t.Errorf("console:\n%s", h.out.String())
+	}
+}

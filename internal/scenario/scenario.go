@@ -10,6 +10,7 @@
 //	  reorder:   { window: 5s }
 //	  delay:     { range: 0-3s }
 //	  retry:     { on_status: ["5xx", "timeout"], backoff: [5s, 30s, 2m] }
+//	  stale:     { probability: 0.1, tolerance: 5m }
 //	rules:
 //	  - match:  { json_path: $.type, equals: payment_intent.succeeded }
 //	    faults: { duplicate: { probability: 1.0 } }
@@ -128,6 +129,12 @@ type faultsYAML struct {
 	Reorder   *reorderYAML   `yaml:"reorder"`
 	Delay     *delayYAML     `yaml:"delay"`
 	Retry     *retryYAML     `yaml:"retry"`
+	Stale     *staleYAML     `yaml:"stale"`
+}
+
+type staleYAML struct {
+	Probability *scalar `yaml:"probability"`
+	Tolerance   *scalar `yaml:"tolerance"`
 }
 
 type duplicateYAML struct {
@@ -247,6 +254,7 @@ func (v *validator) scenario(f *file) *Scenario {
 		Faults: fault.Config{
 			DupCount:   config.IntRange{Min: 1, Max: 2},
 			DupSpacing: config.DurationRange{Max: 2 * time.Second},
+			Tolerance:  fault.DefaultTolerance,
 		},
 		Retry:   true,
 		RetryOn: pipeline.RetryOnNon2xx,
@@ -311,6 +319,15 @@ func (v *validator) scenario(f *file) *Scenario {
 		if r := f.Faults.Retry; r != nil {
 			v.retry(r, s)
 		}
+		if st := f.Faults.Stale; st != nil && st.Tolerance != nil {
+			if d, ok := v.duration(st.Tolerance, "faults.stale.tolerance"); ok {
+				if d <= 0 {
+					v.bad(st.Tolerance, "faults.stale.tolerance", "must be positive")
+				} else {
+					s.Faults.Tolerance = d
+				}
+			}
+		}
 	}
 
 	for i, r := range f.Rules {
@@ -347,6 +364,13 @@ func (v *validator) eventFaults(f *faultsYAML, prefix string) Overrides {
 			if r, ok := v.durationRange(d.Spacing, prefix+".duplicate.spacing"); ok {
 				o.DupSpacing = &r
 			}
+		}
+	}
+	if st := f.Stale; st != nil && st.Probability != nil {
+		if p, err := parseStale(st.Probability.Value); err != nil {
+			v.bad(st.Probability, prefix+".stale.probability", "want a number from 0 to 1, got %q", st.Probability.Value)
+		} else {
+			o.Stale = &p
 		}
 	}
 	if d := f.Delay; d != nil && d.Range != nil {
@@ -438,6 +462,9 @@ func (v *validator) rule(r ruleYAML, prefix string) (Rule, bool) {
 	if r.Faults.Retry != nil {
 		v.bad(anchor, prefix+".faults.retry", "retry applies to the whole run; set it in the top-level faults")
 	}
+	if r.Faults.Stale != nil && r.Faults.Stale.Tolerance != nil {
+		v.bad(r.Faults.Stale.Tolerance, prefix+".faults.stale.tolerance", "tolerance applies to the whole run; set it in the top-level faults")
+	}
 	rule.Overrides = v.eventFaults(r.Faults, prefix+".faults")
 	return rule, len(v.problems) == before
 }
@@ -458,6 +485,17 @@ func (v *validator) durationRange(s *scalar, field string) (config.DurationRange
 		return r, false
 	}
 	return r, true
+}
+
+// parseStale reads a probability, or on/true (1) and off/false (0).
+func parseStale(s string) (float64, error) {
+	switch strings.ToLower(s) {
+	case "on", "true", "yes":
+		return 1, nil
+	case "off", "false", "no":
+		return 0, nil
+	}
+	return config.ParseProbability(s)
 }
 
 func isHTTPURL(s string) bool {

@@ -130,6 +130,7 @@ type ReplayCopy struct {
 	At        time.Duration // offset from the start of the run
 	Delay     time.Duration // delay fault the original copy had, for the record
 	Reordered bool          // whether the original copy was reordered
+	Stale     bool          // whether the original copy was sent stale
 }
 
 // Replay schedules recorded deliveries of e at fixed offsets from the
@@ -140,7 +141,7 @@ func (p *Pipeline) Replay(e *event.Event, copies []ReplayCopy, total int) {
 	it := &item{e: e, total: total}
 	elapsed := p.sched.Clock().Now().Sub(p.start)
 	for _, rc := range copies {
-		c := fault.Copy{N: rc.N, At: rc.At, Delay: rc.Delay}
+		c := fault.Copy{N: rc.N, At: rc.At, Delay: rc.Delay, Stale: rc.Stale}
 		reordered := rc.Reordered
 		p.after(max(rc.At-elapsed, 0),
 			func() { p.attempt(it, c, 1, reordered) },
@@ -194,7 +195,9 @@ func (p *Pipeline) attempt(it *item, c fault.Copy, n int, reordered bool) {
 	}
 	p.log.Delivery(d)
 
-	if p.shouldRetry(res, n) {
+	// A real provider signs each retry afresh; hook-quake can't, so a retry
+	// of a stale copy would only fail the signature check again.
+	if !c.Stale && p.shouldRetry(res, n) {
 		p.after(p.cfg.Backoff[n-1],
 			func() { p.attempt(it, c, n+1, reordered) },
 			func() { p.recordCancelled(it, c, n+1, reordered) })
@@ -217,7 +220,13 @@ func (p *Pipeline) delivery(it *item, c fault.Copy, n int, reordered bool, at ti
 	if reordered {
 		d.Faults = append(d.Faults, "reordered")
 	}
-	if c.Delay > 0 && n == 1 { // the delay applies to the first attempt only
+	switch {
+	case c.Stale:
+		d.Faults = append(d.Faults, "stale")
+		if c.Delay > 0 {
+			d.DelayMS = c.Delay.Milliseconds()
+		}
+	case c.Delay > 0 && n == 1: // the delay applies to the first attempt only
 		d.Faults = append(d.Faults, "delayed")
 		d.DelayMS = c.Delay.Milliseconds()
 	}
