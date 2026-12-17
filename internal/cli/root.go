@@ -26,7 +26,7 @@ duplicated, out of order, late, and retried.`,
 		newListenCmd(),
 		planned("run <scenario.yaml>", "Start the proxy, configured from a scenario file"),
 		planned("send <event.json>", "Inject an event by hand, for offline demos or providers without a sandbox"),
-		planned("replay <run-id>", "Re-deliver a recorded run with the same seed and timing"),
+		newReplayCmd(),
 		newReportCmd(),
 	)
 	return root

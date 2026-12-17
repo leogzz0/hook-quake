@@ -167,8 +167,26 @@ Replay     hook-quake replay 7c1e
 Fixed the bug? Replay the exact same run and compare:
 
 ```bash
-hook-quake replay 7c1e
+hook-quake replay 7c1e              # or: hook-quake replay last
 ```
+
+A replay sends every first delivery of the original run again: the same events, the same duplicate copies, in the same order and at the same moments, byte for byte. Retries are not copied. They happened because your app failed, so in a replay they happen only if your app fails again, using the original run's retry settings. The replay is saved as a new run and ends with a comparison:
+
+```
+Compared with run 7c1e
+                           before   after
+  deliveries               31       29  (-2)
+  2xx                      27       29  (+2)
+  5xx                      3        0  (-3)
+  timeout                  1        0  (-1)
+  provider retries         2        0  (-2)
+```
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--speed` | `1` | Replay this many times faster; retry waits shrink too |
+| `--forward` | original URL | Send to a different URL |
+| `--record` | `.hook-quake/runs` | Where runs are stored |
 
 > **Signed events and replay.** Replay sends the recorded bytes unchanged, including the provider's signature header. Providers such as Stripe sign a timestamp and reject events older than a tolerance window (5 minutes for Stripe), so replaying an old run fails signature checks. When replaying, use your provider's test mode or relax the timestamp check in your local config.
 

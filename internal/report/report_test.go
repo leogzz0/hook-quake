@@ -151,3 +151,26 @@ func TestTextNoTrailingSpaces(t *testing.T) {
 		}
 	}
 }
+
+func TestCompare(t *testing.T) {
+	before := Summary{RunID: "7c1e", Deliveries: 31, Retries: 2, Responses: []OutcomeLine{
+		{Outcome: "2xx", Count: 27}, {Outcome: "5xx", Count: 3}, {Outcome: "timeout", Count: 1},
+	}}
+	after := Summary{RunID: "a1b2", Deliveries: 28, Responses: []OutcomeLine{{Outcome: "2xx", Count: 28}}}
+	got := Compare(before, after)
+	for _, want := range []string{
+		"Compared with run 7c1e",
+		"  deliveries               31       28  (-3)",
+		"  2xx                      27       28  (+1)",
+		"  5xx                      3        0  (-3)",
+		"  timeout                  1        0  (-1)",
+		"  provider retries         2        0  (-2)",
+	} {
+		if !strings.Contains(got, want+"\n") {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+	if strings.Index(got, "5xx") > strings.Index(got, "timeout") {
+		t.Errorf("outcomes out of order:\n%s", got)
+	}
+}

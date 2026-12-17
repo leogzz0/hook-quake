@@ -62,8 +62,9 @@ type Pipeline struct {
 }
 
 type item struct {
-	e    *event.Event
-	plan fault.Plan
+	e     *event.Event
+	plan  fault.Plan
+	total int // copies of this event in the run, for "copy n/total"
 }
 
 // New returns a Pipeline. The run's time offsets are measured from now on clock.
@@ -85,7 +86,8 @@ func New(cfg Config, clock schedule.Clock, d Deliverer, run *record.Run, log *co
 // Submit plans an event's deliveries and schedules them.
 func (p *Pipeline) Submit(e *event.Event) {
 	ident := p.planner.Identity(e.ID)
-	it := &item{e: e, plan: p.planner.Plan(ident, p.cfg.Faults)}
+	plan := p.planner.Plan(ident, p.cfg.Faults)
+	it := &item{e: e, plan: plan, total: len(plan.Copies)}
 
 	if p.cfg.ReorderWindow <= 0 {
 		p.release(it, 0, false)
@@ -115,6 +117,33 @@ func (p *Pipeline) flush() {
 		p.release(byIdent[ident], time.Duration(k)*BatchStagger, arrival[ident] != k)
 	}
 }
+
+// ReplayCopy is one recorded first-attempt delivery to send again.
+type ReplayCopy struct {
+	N         int           // copy number in the original run
+	At        time.Duration // offset from the start of the run
+	Delay     time.Duration // delay fault the original copy had, for the record
+	Reordered bool          // whether the original copy was reordered
+}
+
+// Replay schedules recorded deliveries of e at fixed offsets from the
+// pipeline's start, skipping fault planning and the reorder window.
+// total is the event's copy count in the original run. Retries still happen
+// live, using the pipeline's retry settings.
+func (p *Pipeline) Replay(e *event.Event, copies []ReplayCopy, total int) {
+	it := &item{e: e, total: total}
+	elapsed := p.sched.Clock().Now().Sub(p.start)
+	for _, rc := range copies {
+		c := fault.Copy{N: rc.N, At: rc.At, Delay: rc.Delay}
+		reordered := rc.Reordered
+		p.after(max(rc.At-elapsed, 0),
+			func() { p.attempt(it, c, 1, reordered) },
+			func() { p.recordCancelled(it, c, 1, reordered) })
+	}
+}
+
+// Wait blocks until nothing is scheduled or running.
+func (p *Pipeline) Wait() { p.sched.Wait() }
 
 func (p *Pipeline) cancelBatch() {
 	for _, it := range p.takeBatch() {
@@ -173,10 +202,10 @@ func (p *Pipeline) shouldRetry(res deliver.Result, n int) bool {
 func (p *Pipeline) delivery(it *item, c fault.Copy, n int, reordered bool, at time.Time) record.Delivery {
 	d := record.Delivery{
 		Seq: it.e.Seq, EventID: it.e.ID, Type: it.e.Type,
-		Copy: c.N, Copies: len(it.plan.Copies), Attempt: n,
+		Copy: c.N, Copies: it.total, Attempt: n,
 		OffsetMS: at.Sub(p.start).Milliseconds(), SentAt: at,
 	}
-	if it.plan.Duplicated() {
+	if it.total > 1 {
 		d.Faults = append(d.Faults, "duplicate")
 	}
 	if reordered {

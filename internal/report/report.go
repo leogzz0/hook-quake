@@ -24,6 +24,7 @@ type Summary struct {
 	RunID      string        `json:"run_id"`
 	Name       string        `json:"name,omitempty"`
 	Command    string        `json:"command"`
+	ReplayOf   string        `json:"replay_of,omitempty"`
 	Seed       int64         `json:"seed"`
 	Forward    string        `json:"forward"`
 	StartedAt  time.Time     `json:"started_at"`
@@ -77,7 +78,7 @@ func Load(dir string) (Report, error) {
 // Build computes a report from a run's records.
 func Build(meta record.Meta, received int, ds []record.Delivery) Report {
 	s := Summary{
-		RunID: meta.RunID, Name: meta.Name, Command: meta.Command, Seed: meta.Seed,
+		RunID: meta.RunID, Name: meta.Name, Command: meta.Command, ReplayOf: meta.ReplayOf, Seed: meta.Seed,
 		Forward: meta.Forward, StartedAt: meta.StartedAt, EndedAt: meta.EndedAt, Received: received,
 	}
 	if meta.EndedAt != nil {
@@ -191,6 +192,9 @@ func Text(s Summary) string {
 	if s.Name != "" {
 		title += " " + s.Name
 	}
+	if s.ReplayOf != "" {
+		title += " of " + s.ReplayOf
+	}
 	dur := "unfinished"
 	if s.EndedAt != nil {
 		dur = clock(time.Duration(s.DurationMS) * time.Millisecond)
@@ -259,4 +263,64 @@ func clock(d time.Duration) string {
 	m := (d % time.Hour) / time.Minute
 	sec := (d % time.Minute) / time.Second
 	return fmt.Sprintf("%02d:%02d:%02d", h, m, sec)
+}
+
+// Compare renders a before/after table of two runs, e.g. a run and its replay.
+func Compare(before, after Summary) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Compared with run %s\n", before.RunID)
+	fmt.Fprintf(&b, "%-26s %-8s %s\n", "", "before", "after")
+	row := func(label string, x, y int) {
+		mark := ""
+		if x != y {
+			mark = "  " + arrow(x, y)
+		}
+		fmt.Fprintf(&b, "  %-24s %-8d %d%s\n", label, x, y, mark)
+	}
+	row("deliveries", before.Deliveries, after.Deliveries)
+
+	counts := func(s Summary) map[string]int {
+		m := map[string]int{}
+		for _, o := range s.Responses {
+			m[o.Outcome] = o.Count
+		}
+		return m
+	}
+	bc, ac := counts(before), counts(after)
+	seen := map[string]bool{}
+	var outcomes []string
+	for _, s := range []Summary{before, after} {
+		for _, o := range s.Responses {
+			if !seen[o.Outcome] {
+				seen[o.Outcome] = true
+				outcomes = append(outcomes, o.Outcome)
+			}
+		}
+	}
+	rank := map[string]int{}
+	for i, o := range outcomeOrder {
+		rank[o] = i + 1
+	}
+	sort.SliceStable(outcomes, func(i, j int) bool {
+		ri, rj := rank[outcomes[i]], rank[outcomes[j]]
+		if ri == 0 {
+			ri = len(outcomeOrder) + 1
+		}
+		if rj == 0 {
+			rj = len(outcomeOrder) + 1
+		}
+		return ri < rj
+	})
+	for _, o := range outcomes {
+		row(o, bc[o], ac[o])
+	}
+	row("provider retries", before.Retries, after.Retries)
+	return b.String()
+}
+
+func arrow(x, y int) string {
+	if y < x {
+		return fmt.Sprintf("(-%d)", x-y)
+	}
+	return fmt.Sprintf("(+%d)", y-x)
 }

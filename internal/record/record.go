@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -30,6 +31,7 @@ type Meta struct {
 	RunID     string         `json:"run_id"`
 	Name      string         `json:"name,omitempty"`
 	Command   string         `json:"command"`
+	ReplayOf  string         `json:"replay_of,omitempty"`
 	Seed      int64          `json:"seed"`
 	Forward   string         `json:"forward"`
 	StartedAt time.Time      `json:"started_at"`
@@ -267,6 +269,36 @@ func FindRun(root, id string) (string, error) {
 	default:
 		return "", fmt.Errorf("run %q is ambiguous: %s", id, strings.Join(matches, ", "))
 	}
+}
+
+// ReadEvents loads every recorded event of a run, in arrival order,
+// with its original headers and body bytes.
+func ReadEvents(dir string) ([]*event.Event, error) {
+	metas, err := filepath.Glob(filepath.Join(dir, "events", "*.json"))
+	if err != nil {
+		return nil, err
+	}
+	var out []*event.Event
+	for _, path := range metas {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		var m EventMeta
+		if err := json.Unmarshal(data, &m); err != nil {
+			return nil, fmt.Errorf("%s: %w", filepath.Base(path), err)
+		}
+		body, err := os.ReadFile(filepath.Join(dir, "events", m.BodyFile))
+		if err != nil {
+			return nil, fmt.Errorf("event %d body: %w", m.Seq, err)
+		}
+		out = append(out, &event.Event{
+			Seq: m.Seq, ReceivedAt: m.ReceivedAt, Method: m.Method, Path: m.Path,
+			Header: m.Header, Body: body, ID: m.ID, Type: m.Type,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Seq < out[j].Seq })
+	return out, nil
 }
 
 // ReadDeliveries reads deliveries.jsonl from a run directory.

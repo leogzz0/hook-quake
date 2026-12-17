@@ -112,5 +112,6 @@ func (s *Scheduler) Stop() int {
 	return len(jobs)
 }
 
-// Wait blocks until every started job has returned.
+// Wait blocks until every job has run or been cancelled, including jobs
+// scheduled by other jobs while waiting.
 func (s *Scheduler) Wait() { s.running.Wait() }

@@ -309,3 +309,52 @@ func TestStopCancelsScheduled(t *testing.T) {
 		}
 	}
 }
+
+func TestReplaySendsAtRecordedOffsets(t *testing.T) {
+	h := newHarness(t, Config{Seed: 1, Retry: true, RetryOn: RetryOnNon2xx, Backoff: []time.Duration{5 * time.Second}})
+	h.d.respond = func(id string, n int) int {
+		if id == "evt_b" && n == 1 {
+			return 500 // fails once, then the live retry succeeds
+		}
+		return 200
+	}
+	evs := []*event.Event{
+		event.New(1, t0, http.MethodPost, "/", http.Header{}, []byte(`{"id":"evt_a","type":"t"}`)),
+		event.New(2, t0, http.MethodPost, "/", http.Header{}, []byte(`{"id":"evt_b","type":"t"}`)),
+	}
+	// evt_a had 3 copies in the original run, but copy 2 was never sent.
+	h.pl.Replay(evs[0], []ReplayCopy{{N: 1, At: time.Second, Delay: time.Second}, {N: 3, At: 4 * time.Second}}, 3)
+	h.pl.Replay(evs[1], []ReplayCopy{{N: 1, At: 2 * time.Second, Reordered: true}}, 1)
+
+	done := make(chan struct{})
+	go func() { h.pl.Wait(); close(done) }()
+
+	h.clk.Advance(999 * time.Millisecond)
+	if len(h.d.sent) != 0 {
+		t.Fatalf("sent %v before the first offset", h.d.sent)
+	}
+	h.clk.Advance(time.Hour)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Wait did not return after everything was sent")
+	}
+	if want := []string{"evt_a", "evt_b", "evt_a", "evt_b"}; !reflect.DeepEqual(h.d.sent, want) {
+		t.Errorf("sent %v, want %v", h.d.sent, want)
+	}
+
+	ds := h.deliveries(t)
+	got := []string{}
+	for _, d := range ds {
+		got = append(got, fmt.Sprintf("%d %s copy %d/%d attempt %d %v", d.OffsetMS, d.EventID, d.Copy, d.Copies, d.Attempt, d.Faults))
+	}
+	want := []string{
+		"1000 evt_a copy 1/3 attempt 1 [duplicate delayed]",
+		"2000 evt_b copy 1/1 attempt 1 [reordered]",
+		"4000 evt_a copy 3/3 attempt 1 [duplicate]",
+		"7000 evt_b copy 1/1 attempt 2 [reordered]",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("deliveries:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
