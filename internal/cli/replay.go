@@ -112,6 +112,7 @@ func Replay(ctx context.Context, o ReplayOptions, stdout, stderr io.Writer) erro
 		Settings: map[string]any{
 			"speed": o.Speed, "timeout": settings.Timeout.String(),
 			"retry": settings.Retry, "retry_backoff": joinDurations(settings.Backoff),
+			"retry_on": outcomeNames(settings.RetryOn),
 		},
 	})
 	if err != nil {
@@ -146,7 +147,7 @@ func Replay(ctx context.Context, o ReplayOptions, stdout, stderr io.Writer) erro
 	pl := pipeline.New(pipeline.Config{
 		Seed:    meta.Seed,
 		Retry:   settings.Retry,
-		RetryOn: pipeline.RetryOnNon2xx,
+		RetryOn: settings.RetryOn,
 		Backoff: replay.ScaleAll(settings.Backoff, o.Speed),
 	}, schedule.RealClock{}, deliver.New(forward, settings.Timeout), run, log)
 	for _, it := range sched.Items {

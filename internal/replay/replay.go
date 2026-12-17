@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/leogzz0/hook-quake/internal/config"
+	"github.com/leogzz0/hook-quake/internal/deliver"
 	"github.com/leogzz0/hook-quake/internal/event"
 	"github.com/leogzz0/hook-quake/internal/pipeline"
 	"github.com/leogzz0/hook-quake/internal/record"
@@ -73,6 +74,7 @@ func Build(events []*event.Event, ds []record.Delivery, speed float64) (Schedule
 // Settings are the delivery settings a replay inherits from the original run.
 type Settings struct {
 	Retry   bool
+	RetryOn map[deliver.Outcome]bool
 	Backoff []time.Duration
 	Timeout time.Duration
 }
@@ -80,7 +82,7 @@ type Settings struct {
 // SettingsOf reads the retry and timeout settings recorded in a run's meta,
 // falling back to the listen defaults for anything missing.
 func SettingsOf(m record.Meta) Settings {
-	s := Settings{Retry: true, Backoff: pipeline.DefaultBackoff, Timeout: 10 * time.Second}
+	s := Settings{Retry: true, RetryOn: pipeline.RetryOnNon2xx, Backoff: pipeline.DefaultBackoff, Timeout: 10 * time.Second}
 	if v, ok := m.Settings["retry"].(bool); ok {
 		s.Retry = v
 	}
@@ -88,6 +90,15 @@ func SettingsOf(m record.Meta) Settings {
 		if b, err := config.ParseDurationList(v); err == nil {
 			s.Backoff = b
 		}
+	}
+	if v, ok := m.Settings["retry_on"].([]any); ok && len(v) > 0 {
+		on := map[deliver.Outcome]bool{}
+		for _, o := range v {
+			if name, ok := o.(string); ok {
+				on[deliver.Outcome(name)] = true
+			}
+		}
+		s.RetryOn = on
 	}
 	if v, ok := m.Settings["timeout"].(string); ok {
 		if d, err := time.ParseDuration(v); err == nil && d > 0 {

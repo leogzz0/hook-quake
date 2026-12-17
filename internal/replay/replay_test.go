@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/leogzz0/hook-quake/internal/deliver"
 	"github.com/leogzz0/hook-quake/internal/event"
 	"github.com/leogzz0/hook-quake/internal/pipeline"
 	"github.com/leogzz0/hook-quake/internal/record"
@@ -70,8 +71,11 @@ func TestBuildSpeed(t *testing.T) {
 
 func TestSettingsOf(t *testing.T) {
 	s := SettingsOf(record.Meta{Settings: map[string]any{
-		"retry": false, "retry_backoff": "1s,2s", "timeout": "3s",
+		"retry": false, "retry_backoff": "1s,2s", "timeout": "3s", "retry_on": []any{"5xx", "timeout"},
 	}})
+	if !reflect.DeepEqual(s.RetryOn, map[deliver.Outcome]bool{deliver.Outcome5xx: true, deliver.OutcomeTimeout: true}) {
+		t.Errorf("retry_on = %v", s.RetryOn)
+	}
 	if s.Retry || !reflect.DeepEqual(s.Backoff, []time.Duration{time.Second, 2 * time.Second}) || s.Timeout != 3*time.Second {
 		t.Errorf("settings = %+v", s)
 	}

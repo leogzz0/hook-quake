@@ -22,6 +22,7 @@ import (
 	"github.com/leogzz0/hook-quake/internal/config"
 	"github.com/leogzz0/hook-quake/internal/console"
 	"github.com/leogzz0/hook-quake/internal/deliver"
+	"github.com/leogzz0/hook-quake/internal/event"
 	"github.com/leogzz0/hook-quake/internal/fault"
 	"github.com/leogzz0/hook-quake/internal/pipeline"
 	"github.com/leogzz0/hook-quake/internal/proxy"
@@ -61,6 +62,14 @@ type ListenOptions struct {
 	Stale         bool
 	Seed          int64
 	RecordDir     string
+
+	// Set by run (scenario files); zero values mean plain listen.
+	Command   string                            // "listen" or "run"
+	Name      string                            // scenario name
+	Scenario  string                            // scenario file path
+	RetryOn   map[deliver.Outcome]bool          // nil: every non-2xx outcome
+	FaultsFor func(e *event.Event) fault.Config // per-event faults from rules
+	Rules     int                               // number of rules, for display
 }
 
 func newListenCmd() *cobra.Command {
@@ -202,12 +211,30 @@ func (o ListenOptions) faultSummary() string {
 		parts = append(parts, "delay "+o.Delay.String())
 	}
 	if o.Retry && len(o.Backoff) > 0 {
-		parts = append(parts, "retry "+joinDurations(o.Backoff))
+		retry := "retry " + joinDurations(o.Backoff)
+		if o.RetryOn != nil {
+			retry += " on " + strings.Join(outcomeNames(o.RetryOn), ",")
+		}
+		parts = append(parts, retry)
+	}
+	if o.Rules > 0 {
+		parts = append(parts, count(o.Rules, "rule", "rules"))
 	}
 	if len(parts) == 0 {
 		return "none (pass-through)"
 	}
 	return strings.Join(parts, " · ")
+}
+
+// outcomeNames lists outcomes in a fixed order.
+func outcomeNames(on map[deliver.Outcome]bool) []string {
+	var out []string
+	for _, o := range []deliver.Outcome{deliver.Outcome3xx, deliver.Outcome4xx, deliver.Outcome5xx, deliver.OutcomeTimeout, deliver.OutcomeError} {
+		if on[o] {
+			out = append(out, string(o))
+		}
+	}
+	return out
 }
 
 func joinDurations(ds []time.Duration) string {
@@ -221,6 +248,13 @@ func joinDurations(ds []time.Duration) string {
 // Listen runs the proxy until ctx is cancelled.
 func Listen(ctx context.Context, o ListenOptions, stdout, stderr io.Writer) error {
 	log := &console.Printer{Out: stdout, Err: stderr}
+	if o.Command == "" {
+		o.Command = "listen"
+	}
+	retryOn := o.RetryOn
+	if retryOn == nil {
+		retryOn = pipeline.RetryOnNon2xx
+	}
 
 	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", o.Port))
 	if err != nil {
@@ -228,7 +262,8 @@ func Listen(ctx context.Context, o ListenOptions, stdout, stderr io.Writer) erro
 	}
 
 	run, err := record.Create(o.RecordDir, record.Meta{
-		Command:   "listen",
+		Command:   o.Command,
+		Name:      o.Name,
 		Seed:      o.Seed,
 		Forward:   o.Forward,
 		StartedAt: time.Now(),
@@ -236,7 +271,8 @@ func Listen(ctx context.Context, o ListenOptions, stdout, stderr io.Writer) erro
 			"port": o.Port, "timeout": o.Timeout.String(),
 			"dup": o.Dup, "dup_count": o.DupCount.String(), "dup_spacing": o.DupSpacing.String(),
 			"reorder_window": o.ReorderWindow.String(), "delay": o.Delay.String(),
-			"retry": o.Retry, "retry_backoff": joinDurations(o.Backoff), "stale": o.Stale,
+			"retry": o.Retry, "retry_backoff": joinDurations(o.Backoff), "retry_on": outcomeNames(retryOn),
+			"stale": o.Stale, "scenario": o.Scenario, "rules": o.Rules,
 		},
 	})
 	if err != nil {
@@ -250,14 +286,19 @@ func Listen(ctx context.Context, o ListenOptions, stdout, stderr io.Writer) erro
 			Dup: o.Dup, DupCount: o.DupCount, DupSpacing: o.DupSpacing, Delay: o.Delay,
 		},
 		ReorderWindow: o.ReorderWindow,
+		FaultsFor:     o.FaultsFor,
 		Retry:         o.Retry,
-		RetryOn:       pipeline.RetryOnNon2xx,
+		RetryOn:       retryOn,
 		Backoff:       o.Backoff,
 	}, schedule.RealClock{}, deliver.New(o.Forward, o.Timeout), run, log)
 	p := proxy.New(run, pl, log)
 	srv := &http.Server{Handler: p, ReadHeaderTimeout: 10 * time.Second}
 
-	log.Infof("hook-quake listen  run=%s  seed=%d", run.ID(), o.Seed)
+	title := "hook-quake " + o.Command
+	if o.Name != "" {
+		title += " " + o.Name
+	}
+	log.Infof("%s  run=%s  seed=%d", title, run.ID(), o.Seed)
 	log.Infof("  receiving on  http://localhost:%d", o.Port)
 	log.Infof("  forwarding to %s", o.Forward)
 	log.Infof("  faults        %s", o.faultSummary())

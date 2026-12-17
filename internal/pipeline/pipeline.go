@@ -22,8 +22,10 @@ const BatchStagger = 10 * time.Millisecond
 
 // Config is the pipeline's fault and retry settings.
 type Config struct {
-	Seed          int64
-	Faults        fault.Config
+	Seed   int64
+	Faults fault.Config
+	// FaultsFor, if set, gives each event its own fault settings (scenario rules).
+	FaultsFor     func(e *event.Event) fault.Config
 	ReorderWindow time.Duration
 	Retry         bool
 	RetryOn       map[deliver.Outcome]bool // outcomes that trigger a retry
@@ -86,7 +88,11 @@ func New(cfg Config, clock schedule.Clock, d Deliverer, run *record.Run, log *co
 // Submit plans an event's deliveries and schedules them.
 func (p *Pipeline) Submit(e *event.Event) {
 	ident := p.planner.Identity(e.ID)
-	plan := p.planner.Plan(ident, p.cfg.Faults)
+	cfg := p.cfg.Faults
+	if p.cfg.FaultsFor != nil {
+		cfg = p.cfg.FaultsFor(e)
+	}
+	plan := p.planner.Plan(ident, cfg)
 	it := &item{e: e, plan: plan, total: len(plan.Copies)}
 
 	if p.cfg.ReorderWindow <= 0 {

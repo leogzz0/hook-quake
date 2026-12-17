@@ -24,7 +24,7 @@ duplicated, out of order, late, and retried.`,
 	}
 	root.AddCommand(
 		newListenCmd(),
-		planned("run <scenario.yaml>", "Start the proxy, configured from a scenario file"),
+		newRunCmd(),
 		planned("send <event.json>", "Inject an event by hand, for offline demos or providers without a sandbox"),
 		newReplayCmd(),
 		newReportCmd(),

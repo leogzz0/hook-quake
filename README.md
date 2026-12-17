@@ -140,6 +140,20 @@ rules:
 
 ```bash
 hook-quake run payments-bad-day.yaml
+hook-quake run payments-bad-day.yaml --seed 7     # flags override the file: --seed, --port, --forward
+hook-quake run payments-bad-day.yaml --check      # validate and print what it would do, then exit
+```
+
+Only `version` and `forward.url` are required. Everything else defaults to what `listen` does: no faults, port 4400, a 10s timeout, and retries on any non-2xx answer after 5s, 30s and 2m. `on_status` accepts `3xx`, `4xx`, `5xx`, `timeout`, `error` and `non-2xx`. An empty `backoff: []` turns retries off.
+
+**Rules** change the duplicate and delay faults for matching events. A rule matches when the event's JSON value at `json_path` equals `equals`. Paths are dotted, like `$.type` or `$.data.object.status`. A rule only replaces the fields it sets; the rest come from the top-level `faults`. When several rules match, they apply in order, so a later rule wins. Reorder and retry apply to the whole run, so they can't be set in a rule.
+
+Mistakes are reported all at once, with the line of each one:
+
+```
+hook-quake: invalid scenario:
+  payments-bad-day.yaml:7: forward.url: want an http:// or https:// URL, got "localhost:8000"
+  payments-bad-day.yaml:12: unknown field "probabilty"
 ```
 
 ## Reports
