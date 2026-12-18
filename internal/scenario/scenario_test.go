@@ -21,7 +21,9 @@ func readmeScenario(t *testing.T) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, rest, ok := strings.Cut(string(data), "```yaml\n")
+	// Git on Windows may check the README out with CRLF line endings.
+	text := strings.ReplaceAll(string(data), "\r\n", "\n")
+	_, rest, ok := strings.Cut(text, "```yaml\n")
 	if !ok {
 		t.Fatal("README has no yaml block")
 	}
